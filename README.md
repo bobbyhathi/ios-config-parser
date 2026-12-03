@@ -26,6 +26,13 @@ router config, in a form that's actually reviewable and redeployable.
   and listed, with why; removal runs top-down so nothing is removed while
   something still points at it. Read it before running it: it drops the
   VRF's tunnels and BGP peers.
+- **Removes secrets** before parsing: pre-shared keys, enable and user
+  secrets, BGP passwords, SNMP communities and server keys become
+  `<REMOVED>` in every output (extracts, preview, JSON, the global summary
+  and the debug dump), and each output file says so. Untick **Remove
+  secrets** in the main window to keep them, for instance to rebuild a VRF
+  on another router; keep those files private. The list of commands is
+  iosstd's: a secret in a command it doesn't know passes through.
 - **Monitors** live VPN sessions, IPsec SAs, BGP neighbor state and traffic
   counters across one or more connected devices at once.
 

@@ -333,7 +333,9 @@ class SimpleMultiDeviceAnalysis:
                 # Parse config
                 temp_parser = type(self.gui.parser)()
                 temp_parser.devices = self.gui.parser.devices
-                temp_parser.parse_configuration(config_lines, preview_only=False, device_name=device_name)
+                ok, _ = temp_parser.parse_configuration(config_lines, preview_only=False, device_name=device_name)
+                if not ok:
+                    self.gui.log_message(f"  {device_name}: could not parse its config: {temp_parser.last_error}")
                 
                 # Get VRFs
                 vrfs_dict = {}

@@ -1,5 +1,7 @@
 ! Extracted from sample-edge-router-config.txt
 ! Last config change: 2026-01-01 09-00-00
+! Secrets were removed: replace each <REMOVED> with the real value
+! before pasting any line that has one.
 !
 vrf definition PARTNER-VPN-FABRIKAM
  rd 65000:200
@@ -38,7 +40,7 @@ crypto ikev2 policy 20
 crypto ikev2 keyring FABRIKAM-KEYRING
  peer FABRIKAM-PEER
   address 198.51.100.6
-  pre-shared-key DEMO-PSK-FABRIKAM-0001-CHANGE-ME
+  pre-shared-key <REMOVED>
  !
 !
 crypto ikev2 profile FABRIKAM-VTI-PROFILE

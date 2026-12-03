@@ -1,5 +1,7 @@
 ! Extracted from sample-edge-router-config.txt
 ! Last config change: 2026-01-01 09-00-00
+! Secrets were removed: replace each <REMOVED> with the real value
+! before pasting any line that has one.
 !
 vrf definition Mgmt-intf
  !
