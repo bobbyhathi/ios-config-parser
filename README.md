@@ -70,7 +70,9 @@ live-device-oriented functionality that not every user wants open:
 Running `main.py` opens a **Settings window** first, where you choose which
 of these to show and where the initial data comes from -- a `devices.json`
 inventory (live devices) or a static config file. Clicking **Launch**
-writes that choice to [`settings.json`](settings.json) and opens the main
+writes that choice to `settings.json` (local to your machine and not tracked
+by git, since it can name real config backups; until the first Launch the
+app starts from [`settings.json.example`](settings.json.example)) and opens the main
 window already built with exactly those tabs -- there's no "restart to see
 your tab change" step, because the main window doesn't exist yet when you
 make the choice. Disabling a tab means its module isn't even imported --
