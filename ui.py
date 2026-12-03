@@ -13,7 +13,7 @@ import threading
 from datetime import datetime
 from threading import Thread
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, simpledialog
+from tkinter import ttk, filedialog, messagebox
 
 from router_config_parser import RouterConfigParser
 from settings import load_settings
@@ -934,26 +934,6 @@ class RouterConfigParserUI:
             self._show_error("Error", f"Parsing failed:\n{type(e).__name__}: {e}")
 
 
-    def load_bgp_data(self):
-        """
-        Load BGP summary outputs for all VRFs and parse them.
-        This can be enhanced to run commands on a live device or read saved outputs.
-        """
-        # Simulate or dynamically load outputs for each VRF
-        vrf_outputs = {}
-        
-        for vrf in self.parser.vrf_list:  # Or however you store VRFs
-            file_path = f"outputs/bgp_summary_{vrf}.txt"  # You can customize path
-            if os.path.exists(file_path):
-                with open(file_path) as f:
-                    vrf_outputs[vrf] = f.read()
-            else:
-                print(f"[WARN] Missing BGP summary for VRF {vrf}: {file_path}")
-        
-        self.parser.parse_bgp_vrf_summaries(vrf_outputs)
-        self.refresh_bgp_status()
-
-
     def browse_output_dir(self):
         """Select output directory"""
         dir = filedialog.askdirectory(title="Select Output Directory")
@@ -1102,8 +1082,6 @@ class RouterConfigParserUI:
             return
         
         if not hasattr(self.parser, 'last_bgp_status') or not self.parser.last_bgp_status:
-            self.log_message("No BGP status data available")
-            return
             self.log_message("No BGP status data available")
             return
         
@@ -1290,13 +1268,13 @@ class RouterConfigParserUI:
             # Display the summary in preview tab
             self.preview_text.config(state=tk.NORMAL)
             self.preview_text.delete(1.0, tk.END)
-            self.preview_text.insert(tk.END, f"JSON All VRF Export Summary\n")
-            self.preview_text.insert(tk.END, f"===========================\n")
+            self.preview_text.insert(tk.END, "JSON All VRF Export Summary\n")
+            self.preview_text.insert(tk.END, "===========================\n")
             self.preview_text.insert(tk.END, f"Device: {device_name}\n")
             self.preview_text.insert(tk.END, f"Config Date: {config_date or 'N/A'}\n")
             self.preview_text.insert(tk.END, f"Base Output Directory: {base_output_dir}\n")
             self.preview_text.insert(tk.END, f"Total VRFs Exported: {vrf_count}\n\n")
-            self.preview_text.insert(tk.END, f"Exported VRFs:\n")
+            self.preview_text.insert(tk.END, "Exported VRFs:\n")
             for vrf_info in exported_vrfs:
                 self.preview_text.insert(tk.END, f"  - {vrf_info['vrf_name']}: {vrf_info['file_name']}\n")
             self.preview_text.insert(tk.END, f"\nSummary file: {os.path.basename(summary_file)}")
@@ -1683,7 +1661,7 @@ class RouterConfigParserUI:
                 else:
                     self.summary_tree.item(item, tags=('low',))
                     
-            self.summary_status_label.config(text=f"Status: Sorted by complexity (high to low)")
+            self.summary_status_label.config(text="Status: Sorted by complexity (high to low)")
             
         except Exception as e:
             self.summary_status_label.config(text=f"Status: Error sorting - {str(e)}")

@@ -86,7 +86,7 @@ class BGPManager:
                     'raw_line': line  # For debugging
                 })
                 
-            except (IndexError, ValueError) as e:
+            except (IndexError, ValueError):
                 # Skip malformed lines but log them for debugging
                 continue
         

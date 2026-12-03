@@ -464,23 +464,6 @@ class RouterConfigParser:
         return self.vpn_monitor.parse_vpn_status(command, output)
 
 
-    def check_vpn_status(self, connection):
-        """Check all VPN status information"""
-        results = {}
-        
-        for cmd in self.vpn_monitor.VPN_STATUS_COMMANDS:
-            try:
-                output = connection.send_command(cmd)
-                results[cmd] = self.vpn_monitor.parse_vpn_status(cmd, output)
-            except Exception as e:
-                self.log(f"Failed to execute {cmd}: {str(e)}")
-        return results
-
-    def get_vrfs(self):
-        """Get the VRF dictionary"""
-        return self.config_parser.vrfs 
-
-
     def generate_troubleshooting_commands(self, vrf_name):
         """Generate troubleshooting commands for a VRF"""
         if vrf_name not in self.config_parser.vrfs:

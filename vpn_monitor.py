@@ -341,18 +341,3 @@ class VPNMonitor:
         
         return enriched_traffic_data
 
-
-    def get_active_vpn_sessions(self):
-        """Return a list of active VPN sessions."""
-        if not hasattr(self.parser, 'last_vpn_status') or not self.parser.last_vpn_status:
-            return []
-
-        active_sessions = []
-        
-        for cmd, data in self.parser.last_vpn_status.items():
-            if 'show crypto session brief' in cmd and isinstance(data, list):
-                for session in data:
-                    status = session.get('status', '').upper()
-                    if 'UA' in status or 'A-' in status:
-                        active_sessions.append(session)
-        return active_sessions

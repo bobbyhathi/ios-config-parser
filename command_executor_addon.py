@@ -412,7 +412,7 @@ class CommandExecutorTab:
                 with self._connection_lock():
                     output = self.current_connection.send_command(command, read_timeout=30)
                 self.append_output(output + "\n")
-                self.parser_ui.log_message(f"Command executed successfully")
+                self.parser_ui.log_message("Command executed successfully")
             except Exception as e:
                 error_msg = f"Error executing command: {str(e)}\n"
                 self.append_output(error_msg, 'error')
