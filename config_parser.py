@@ -96,38 +96,6 @@ class ConfigParser:
                     return None
         return None
 
-    def format_config_for_output(self, config_lines):
-        """Format configuration lines for file output with proper Cisco formatting."""
-        formatted_lines = []
-        indent_level = 0
-        
-        increase_indent_keywords = [
-            'router bgp', 'address-family', 'vrf definition', 'interface', 
-            'route-map', 'crypto ikev2', 'crypto ipsec', 'ip access-list',
-            'ip sla', 'track'
-        ]
-        
-        decrease_indent_keywords = ['exit-address-family', 'exit-vrf', 'exit']
-
-        for line in config_lines:
-            if not isinstance(line, str):
-                continue
-
-            stripped_line = line.strip()
-            if not stripped_line:
-                formatted_lines.append('')
-                continue
-
-            if any(stripped_line.startswith(keyword) for keyword in decrease_indent_keywords):
-                indent_level = max(0, indent_level - 1)
-
-            formatted_lines.append(('  ' * indent_level) + stripped_line)
-
-            if any(stripped_line.startswith(keyword) for keyword in increase_indent_keywords):
-                indent_level += 1
-                
-        return formatted_lines
-
     def extract_nat_pool(self, lines):
         nat_pools = defaultdict(list)
         current_pool = None

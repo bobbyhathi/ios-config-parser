@@ -918,45 +918,9 @@ class RouterConfigParserUI:
                 ""
             ]
         
-            current_indent = 0
-            in_block = False
-        
-            for line in config_lines:
-                line = line.rstrip()
-            
-                # Skip empty lines unless we're in a block
-                if not line and not in_block:
-                    continue
-                
-                # Handle block start/end
-                if not line.startswith(' '):
-                    # Main command - reset indentation
-                    in_block = False
-                    current_indent = 0
-                    formatted_output.append(line)
-                
-                    # Check if this starts a block that should be indented
-                    if any(line.startswith(cmd) for cmd in [
-                        'vrf definition',
-                        'interface',
-                        'router bgp',
-                        'ip nat',
-                        'ip access-list',
-                        'ip prefix-list',
-                        'route-map',
-                        'crypto ',
-                        'track ',
-                        'ip sla '
-                    ]):
-                        in_block = True
-                        current_indent = 1
-                else:
-                    # Sub-command - apply indentation
-                    if not in_block:
-                        in_block = True
-                        current_indent = 1
-                    formatted_output.append((' ' * current_indent) + line.lstrip())
-        
+            # The lines exactly as the router has them: no re-indenting.
+            formatted_output.extend(line.rstrip() for line in config_lines)
+
             # Add Cisco-style footer
             formatted_output.extend(["", "!"])
         
