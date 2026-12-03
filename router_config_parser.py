@@ -14,6 +14,7 @@ from iosstd import redact_secrets
 
 import iosstd_adapter
 import rollback
+from credentials import plaintext_warning
 from config_parser import ConfigParser
 from vrf_manager import VRFManager
 from vpn_monitor import VPNMonitor
@@ -83,6 +84,9 @@ class RouterConfigParser:
                 self.config_parser.jumphosts = self.jumphosts
                 self.config_parser.devices = self.devices
                 self.log(f"Loaded {len(self.devices)} devices and {len(self.jumphosts)} jumphosts")
+                warning = plaintext_warning(config)
+                if warning:
+                    self.log(warning)
         except Exception as e:
             self.log(f"Error loading config: {str(e)}")
 

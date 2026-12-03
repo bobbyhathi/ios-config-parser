@@ -1,5 +1,7 @@
 netmiko>=4.3.0
 paramiko>=3.4.0
+# Keeps devices.json passwords in the system keychain (see credentials.py).
+keyring>=24
 
 # Decides which lines of a config belong to each VRF (see iosstd_adapter.py).
 # Working on both projects side by side, install it editable instead:

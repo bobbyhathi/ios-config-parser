@@ -148,6 +148,31 @@ is gitignored -- never commit it):
 cp devices.json.example devices.json
 ```
 
+### Passwords in the keychain
+
+Passwords and enable secrets can live in the system keychain (macOS
+Keychain, Windows Credential Manager, or Secret Service on Linux) instead
+of in `devices.json`, where the value becomes the word `"keychain"`. To move
+the ones already there:
+
+```bash
+python credentials.py status     # where each credential is kept (never shows values)
+python credentials.py migrate    # moves plain-text ones to the keychain, rewrites devices.json
+```
+
+`migrate` stores and reads back every value before it changes the file, and
+leaves the file alone if anything fails. Old copies of `devices.json`
+(backups, other machines) still hold the passwords: delete them, and
+consider changing the passwords. For a new device:
+
+```bash
+python credentials.py set device edge-router-01 password   # prompts
+python credentials.py set device edge-router-01 secret
+```
+
+Passwords are read from the keychain only when connecting. Plain-text values
+still work, but the app warns about them at start-up.
+
 ### SSH host keys
 
 Every connection, to a jumphost or a device, checks the far end's SSH host

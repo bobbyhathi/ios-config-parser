@@ -20,6 +20,7 @@ class _Interface(paramiko.ServerInterface):
         return "password"
 
     def check_auth_password(self, username, password):
+        self.server.passwords.append(password)
         return paramiko.AUTH_SUCCESSFUL
 
     def check_channel_request(self, kind, chanid):
@@ -42,6 +43,7 @@ class FakeSSHServer:
         self.prompt = prompt
         self.forward_to = forward_to
         self.destinations = []
+        self.passwords = []
         self.transports = []
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)

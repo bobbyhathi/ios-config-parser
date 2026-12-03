@@ -1,5 +1,5 @@
 {
-  "_comment": "Copy this file to devices.json and fill in real values. devices.json is gitignored -- never commit real credentials.",
+  "_comment": "Copy this file to devices.json. \"keychain\" means the password is in the system keychain: store it with python credentials.py set device NAME password. devices.json is gitignored -- never commit real credentials.",
 
   "ssh": {
     "_comment": "accept-new records a host's key on first connection and refuses it if it later changes; strict also refuses hosts not yet recorded. See host_keys.py.",
@@ -12,7 +12,7 @@
       "host": "10.0.0.1",
       "port": 22,
       "username": "svc-jumphost",
-      "password": "REPLACE_ME",
+      "password": "keychain",
       "key_file": "~/.ssh/id_rsa_jumphost"
     }
   },
@@ -23,8 +23,8 @@
       "port": 22,
       "device_type": "cisco_ios",
       "username": "svc-netauto",
-      "password": "REPLACE_ME",
-      "secret": "REPLACE_ME_ENABLE_SECRET",
+      "password": "keychain",
+      "secret": "keychain",
       "jumphost": "jump-example"
     },
     "edge-router-02-direct": {

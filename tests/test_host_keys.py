@@ -45,6 +45,17 @@ class Inventory:
         self.messages.append(message)
 
 
+def test_a_keychain_password_is_used_to_log_in(lab, tmp_path, monkeypatch):
+    import credentials
+    monkeypatch.setattr(credentials, "_get", lambda kind, name, field:
+                        "p" if (kind, name, field) == ("jumphost", "J", "password") else None)
+    jump, _ = lab
+    inventory = Inventory(jump, tmp_path / "known_hosts")
+    inventory.jumphosts["J"]["password"] = "keychain"
+    _connect(inventory)
+    assert jump.passwords == ["p"]
+
+
 def _connect(inventory):
     connection = JumphostConnector(inventory).connect_via_jumphost("R1")
     connection.disconnect()
