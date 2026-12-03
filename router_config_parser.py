@@ -78,6 +78,8 @@ class RouterConfigParser:
                 config = json.load(f)
                 self.jumphosts = config.get("jumphosts", {})
                 self.devices = config.get("devices", {})
+                # Host-key policy and known_hosts file (see host_keys.py).
+                self.config_parser.ssh_settings = config.get("ssh", {})
                 self.config_parser.jumphosts = self.jumphosts
                 self.config_parser.devices = self.devices
                 self.log(f"Loaded {len(self.devices)} devices and {len(self.jumphosts)} jumphosts")

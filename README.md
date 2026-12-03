@@ -148,6 +148,27 @@ is gitignored -- never commit it):
 cp devices.json.example devices.json
 ```
 
+### SSH host keys
+
+Every connection, to a jumphost or a device, checks the far end's SSH host
+key, so a machine pretending to be your jumphost or router cannot take the
+connection (and with it your passwords and the config). Set the policy in
+`devices.json`:
+
+```json
+"ssh": {"host_key_policy": "accept-new", "known_hosts_file": ""}
+```
+
+- `accept-new` (default): the first connection to a host records its key
+  and logs its fingerprint. After that, a different key is refused, with
+  a message saying how to accept it if the change is expected.
+- `strict`: hosts not already recorded are refused too.
+
+Keys are read from `~/.ssh/known_hosts` and from the app's own `known_hosts`
+file (in this folder, gitignored, unless `known_hosts_file` names another).
+New keys are written to the app's file only. A device behind a jumphost is
+recorded under its own address. Before this, the app accepted any key.
+
 ## Usage
 
 ```bash

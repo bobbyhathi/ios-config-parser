@@ -1,6 +1,12 @@
 {
   "_comment": "Copy this file to devices.json and fill in real values. devices.json is gitignored -- never commit real credentials.",
 
+  "ssh": {
+    "_comment": "accept-new records a host's key on first connection and refuses it if it later changes; strict also refuses hosts not yet recorded. See host_keys.py.",
+    "host_key_policy": "accept-new",
+    "known_hosts_file": ""
+  },
+
   "jumphosts": {
     "jump-example": {
       "host": "10.0.0.1",
