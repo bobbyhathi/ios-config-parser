@@ -58,7 +58,10 @@ class JumphostConnector:
             # Step 2: Create port forward
             transport = ssh_jump.get_transport()
             dest_addr = (device['host'], device.get('port', 22))
-            local_port = 10022  # Arbitrary local port
+            # Netmiko talks over the channel itself (sock=channel), so nothing
+            # listens on this port: it is only the source address the jumphost
+            # is told about, and two connections can share it.
+            local_port = 10022
             
             self.parser.log(f"Creating port forward from localhost:{local_port} to {device['host']}:{device.get('port', 22)}")
             channel = transport.open_channel("direct-tcpip", dest_addr, ("127.0.0.1", local_port))
@@ -80,6 +83,18 @@ class JumphostConnector:
             self.parser.log(f"Connecting to device through tunnel on port {local_port}")
             connection = ConnectHandler(**device_params)
             self.parser.log("Successfully connected to device via jumphost")
+
+            # Close the jumphost session with the device's, or it stays open
+            # for as long as the app runs.
+            device_disconnect = connection.disconnect
+
+            def disconnect():
+                try:
+                    device_disconnect()
+                finally:
+                    ssh_jump.close()
+
+            connection.disconnect = disconnect
             
             return connection
             

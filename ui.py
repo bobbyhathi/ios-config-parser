@@ -8,6 +8,7 @@ user wants. The Log and Cisco IOS VRF Preview tabs are always present.
 import csv
 import json
 import os
+import queue
 import threading
 from datetime import datetime
 from threading import Thread
@@ -45,6 +46,11 @@ class RouterConfigParserUI:
         # Parse instance
         self.parser = None
         self.last_config = None
+
+        # Tk may only be touched from its own thread. Background threads hand
+        # widget updates to on_ui(), which queues them for this thread.
+        self._ui_queue = queue.Queue()
+        self.root.after(50, self._drain_ui_queue)
         
         # Setup UI
         self.create_widgets()
@@ -67,10 +73,59 @@ class RouterConfigParserUI:
             self.log_message("Secrets will be KEPT in outputs (keys, passwords, hashes). "
                              "Reload the config to apply, and keep the files private.")
 
+    def on_ui(self, fn, *args, **kwargs):
+        """Run fn on the Tk thread: now if this is it, else at the next poll."""
+        if threading.current_thread() is threading.main_thread():
+            fn(*args, **kwargs)
+        else:
+            self._ui_queue.put((fn, args, kwargs))
+
+    def _drain_ui_queue(self):
+        while True:
+            try:
+                fn, args, kwargs = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn(*args, **kwargs)
+            except Exception as e:
+                self.log_message(f"UI update failed: {type(e).__name__}: {e}")
+        self.root.after(50, self._drain_ui_queue)
+
+    def run_device_job(self, label, work, then=None):
+        """Run work() in a background thread, holding the device connection.
+
+        SSH commands take seconds, so they never run on the Tk thread, and
+        the connection lock stops two jobs talking over one session at once.
+        ``then`` runs on the Tk thread afterwards.
+        """
+        def job():
+            try:
+                lock = self.parser.connection_lock if self.parser else threading.RLock()
+                with lock:
+                    work()
+            except Exception as e:
+                self._show_error("Error", f"{label} failed:\n{type(e).__name__}: {e}")
+            finally:
+                if then:
+                    self.on_ui(then)
+        Thread(target=job, daemon=True).start()
+
+    def _refresh_from_device(self, label, redraw):
+        """Fetch fresh status in the background, then redraw with it."""
+        self.log_message(f"Fetching fresh {label} from device...")
+
+        def work():
+            if self.parser.refresh_status_data():
+                self.log_message(f"{label} refreshed from device")
+            else:
+                self.log_message("Failed to refresh from device, showing cached data")
+        self.run_device_job(f"Refreshing {label}", work, then=redraw)
+
     def _show_error(self, title, text):
-        """Log an error and show it, from any thread: Tk may only be used from its own."""
+        """Log an error and show it, from any thread."""
         self.log_message(f"{title}: {text}")
-        self.root.after(0, lambda: messagebox.showerror(title, text))
+        self.on_ui(messagebox.showerror, title, text)
 
     def _parse_failure(self, what):
         """The message for a failed parse, with the reason the parser kept."""
@@ -338,17 +393,12 @@ class RouterConfigParserUI:
             try:
                 success, message = self.parser.jumphost_connector.test_connection(device)
                 if success:
-                    self.root.after(0, lambda: self.log_message(f"✓ Connection test successful: {message}"))
-                    self.root.after(0, lambda: messagebox.showinfo("Success", f"Connection test successful:\n{message}"))
+                    self.log_message(f"✓ Connection test successful: {message}")
+                    self.on_ui(messagebox.showinfo, "Success", f"Connection test successful:\n{message}")
                 else:
-                    self.root.after(0, lambda: self.log_message(f"✗ Connection test failed: {message}"))
-                    self.root.after(0, lambda: messagebox.showerror("Error", f"Connection test failed:\n{message}"))
+                    self._show_error("Error", f"Connection test failed:\n{message}")
             except Exception as e:
-                # Python clears 'e' when the except block ends, before these
-                # callbacks run, so the text is taken now.
-                error = f"{type(e).__name__}: {e}"
-                self.root.after(0, lambda: self.log_message(f"✗ Connection test error: {error}"))
-                self.root.after(0, lambda: messagebox.showerror("Error", f"Connection test error:\n{error}"))
+                self._show_error("Error", f"Connection test error:\n{type(e).__name__}: {e}")
         
         Thread(target=test_connection_thread, daemon=True).start()    
 
@@ -711,7 +761,10 @@ class RouterConfigParserUI:
             self.device_combo.config(state="readonly")
 
     def log_message(self, message):
-        """Add message to log"""
+        """Add message to log, from any thread."""
+        if threading.current_thread() is not threading.main_thread():
+            self.on_ui(self.log_message, message)
+            return
         self.log_text.config(state=tk.NORMAL)
         self.log_text.insert(tk.END, message + "\n")
         self.log_text.config(state=tk.DISABLED)
@@ -756,37 +809,44 @@ class RouterConfigParserUI:
             self.log_message(f"Error loading config: {str(e)}")
 
 
-    def _load_config_file(self):
-        """Threaded config file loader"""
+    def _load_config_file(self, path, device_name):
+        """Threaded config file loader: reads and parses here, updates widgets on the Tk thread."""
         try:
-            # Ensure parser exists with current debug settings
-            self._ensure_parser_exists()
-            
-            with open(self.input_file.get(), 'r') as f:
+            with open(path, 'r') as f:
                 config_lines = f.readlines()
-            
-            device_name = self._current_device_name()
-            success, vrf_list = self.parser.parse_configuration(config_lines, preview_only=True, device_name=device_name)
+            success, vrf_list = self.parser.parse_configuration(
+                config_lines, preview_only=True, device_name=device_name)
             if success:
-                self.vrf_combo['values'] = vrf_list
-                if vrf_list:
-                    self.selected_vrf.set(vrf_list[0])
-                self.log_message(f"Found {len(vrf_list)} VRFs")
-                self.last_config = config_lines
-                
-                # Refresh status displays for file-based config too (only
-                # for tabs that are actually enabled/built -- see settings.json)
-                if hasattr(self, 'traffic_tree'):
-                    self.root.after(0, self.refresh_vpn_traffic_status)
-                
-                self.output_combo.config(state="readonly")
-                self.generate_output_button.config(state="normal")
-                
-                self.log_message("Configuration loaded from file - refreshing status tabs")
+                self.on_ui(self._config_loaded, config_lines, vrf_list, from_device=False)
             else:
                 self._show_error("Error", self._parse_failure("Could not parse the config file"))
         except Exception as e:
             self._show_error("Error", f"Could not load the config file:\n{type(e).__name__}: {e}")
+
+    def _config_loaded(self, config_lines, vrf_list, from_device):
+        """After a successful parse: fill the VRF list and refresh the enabled tabs."""
+        self.vrf_combo['values'] = vrf_list
+        if vrf_list:
+            self.selected_vrf.set(vrf_list[0])
+        self.log_message(f"Found {len(vrf_list)} VRFs")
+        self.last_config = config_lines
+        self.output_combo.config(state="readonly")
+        self.generate_output_button.config(state="normal")
+
+        # Only the tabs that are enabled/built (see settings.json).
+        if from_device:
+            self.update_connection_status()
+            if hasattr(self, 'vpn_tree'):
+                self.refresh_vpn_status()
+            if hasattr(self, 'bgp_tree'):
+                self.refresh_bgp_status()
+            if hasattr(self, 'command_executor_tab') and getattr(self.parser, 'current_connection', None):
+                self.command_executor_tab.set_connection(self.parser.current_connection)
+            self.log_message("Configuration fetched successfully - refreshing all status tabs")
+        else:
+            self.log_message("Configuration loaded from file - refreshing status tabs")
+        if hasattr(self, 'traffic_tree'):
+            self.refresh_vpn_traffic_status()
 
 
     def connect_to_device(self):
@@ -799,7 +859,10 @@ class RouterConfigParserUI:
                 return
             
             self.log_message(f"Loading config from {self.input_file.get()}...")
-            Thread(target=self._load_config_file, daemon=True).start()
+            # Tk variables are read here, on the Tk thread, and passed in.
+            self._ensure_parser_exists()
+            Thread(target=self._load_config_file,
+                   args=(self.input_file.get(), self._current_device_name()), daemon=True).start()
         else:
             device = self.selected_device.get()
             if not device:
@@ -807,48 +870,24 @@ class RouterConfigParserUI:
                 return
             
             self.log_message(f"Connecting to {device}...")
-            Thread(target=self._connect_and_parse, daemon=True).start()
-
-
-    def _connect_and_parse(self):
-        """Threaded connection handler"""
-        try:
-            # Ensure parser exists with current debug settings
             self._ensure_parser_exists()
-            
-            config_lines = self.parser.fetch_live_config(self.selected_device.get())
-            if config_lines:
-                success, vrf_list = self.parser.parse_configuration(config_lines, preview_only=True, device_name=self.selected_device.get())
-                if success:
-                    self.vrf_combo['values'] = vrf_list
-                    if vrf_list:
-                        self.selected_vrf.set(vrf_list[0])
-                    self.log_message(f"Found {len(vrf_list)} VRFs")
-                    self.last_config = config_lines
-                    
-                    # Refresh status displays after successful config fetch --
-                    # only for tabs that are actually enabled/built (see
-                    # settings.json / the Settings window).
-                    self.root.after(0, self.update_connection_status)
-                    if hasattr(self, 'vpn_tree'):
-                        self.root.after(0, self.refresh_vpn_status)
-                    if hasattr(self, 'bgp_tree'):
-                        self.root.after(100, self.refresh_bgp_status)  # Small delay
-                    if hasattr(self, 'traffic_tree'):
-                        self.root.after(200, self.refresh_vpn_traffic_status)  # Another small delay
-                    
-                    self.output_combo.config(state="readonly")
-                    self.generate_output_button.config(state="normal")
-                    
-                    self.log_message("Configuration fetched successfully - refreshing all status tabs")
-                    if hasattr(self, 'command_executor_tab') and hasattr(self.parser, 'current_connection'):
-                        self.command_executor_tab.set_connection(self.parser.current_connection)
+            Thread(target=self._connect_and_parse, args=(device,), daemon=True).start()
 
-                else:
-                    self._show_error("Error", self._parse_failure("Could not parse the device's config"))
-            else:
+
+    def _connect_and_parse(self, device):
+        """Threaded connection handler: SSH and parsing here, widgets on the Tk thread."""
+        try:
+            config_lines = self.parser.fetch_live_config(device)
+            if not config_lines:
                 self._show_error("Error", "Could not fetch the configuration from the device. "
                                           "See the Log tab for each attempt.")
+                return
+            success, vrf_list = self.parser.parse_configuration(
+                config_lines, preview_only=True, device_name=device)
+            if success:
+                self.on_ui(self._config_loaded, config_lines, vrf_list, from_device=True)
+            else:
+                self._show_error("Error", self._parse_failure("Could not parse the device's config"))
         except Exception as e:
             self._show_error("Error", f"Connection failed:\n{type(e).__name__}: {e}")
 
@@ -865,40 +904,34 @@ class RouterConfigParserUI:
         
         Thread(
             target=self._run_parsing,
-            args=(self.selected_vrf.get() if selected_only else None,),
+            args=(self.selected_vrf.get() if selected_only else None, self._current_device_name()),
             daemon=True
         ).start()
 
 
-    def _run_parsing(self, selected_vrf=None):
-        """Threaded parsing handler"""
+    def _run_parsing(self, selected_vrf, device_name):
+        """Threaded parsing handler: writes the output files, then reports on the Tk thread."""
         try:
-            device_name = self._current_device_name()
-            success, vrf_keys = self.parser.parse_configuration(
+            success, _ = self.parser.parse_configuration(
                 config_source=self.last_config,
                 selected_vrf=selected_vrf,
                 device_name=device_name
             )
-            if success:
-                if selected_vrf: # Single VRF output
-                    # Construct the expected output filename
-                    output_dir = os.path.join(self.parser.OUTPUT_DIR, 'deployed', selected_vrf)
-                    config_date = self.parser.config_parser.get_config_last_change_date(self.last_config)
-                    device_name = self._current_device_name()
-                    if config_date:
-                        output_filename = os.path.join(output_dir, f"{device_name}-{selected_vrf}_{config_date}.txt")
-                    else:
-                        output_filename = os.path.join(output_dir, f"{device_name}-{selected_vrf}.txt")
-                    
-                    self._display_ios_preview_from_file(output_filename)
-                    messagebox.showinfo("Success", f"Parsing completed successfully. Output saved to {output_filename}")
-                else: # All VRFs output
-                    messagebox.showinfo("Success", "Parsing completed successfully. All VRF outputs saved to files.")
-            else:
+            if not success:
                 self._show_error("Error", self._parse_failure("Parsing failed"))
+            elif selected_vrf:
+                config_date = self.parser.config_parser.get_config_last_change_date(self.last_config)
+                output_dir = os.path.join(self.parser.OUTPUT_DIR, 'deployed', selected_vrf)
+                suffix = f"_{config_date}" if config_date else ""
+                output_filename = os.path.join(output_dir, f"{device_name}-{selected_vrf}{suffix}.txt")
+                self.on_ui(self._display_ios_preview_from_file, output_filename)
+                self.on_ui(messagebox.showinfo, "Success",
+                           f"Parsing completed successfully. Output saved to {output_filename}")
+            else:
+                self.on_ui(messagebox.showinfo, "Success",
+                           "Parsing completed successfully. All VRF outputs saved to files.")
         except Exception as e:
-            self.log_message(f"Parsing failed: {str(e)}")
-            messagebox.showerror("Error", f"Parsing failed: {str(e)}") # Show error to user
+            self._show_error("Error", f"Parsing failed:\n{type(e).__name__}: {e}")
 
 
     def load_bgp_data(self):
@@ -992,14 +1025,9 @@ class RouterConfigParserUI:
         if not hasattr(self, 'vpn_tree'):
             return  # VPN Status tab isn't enabled/built -- nothing to refresh
         # If manually triggered and we have an active connection, fetch fresh data
-        if manual_refresh and (hasattr(self, 'parser') and self.parser and 
-            hasattr(self.parser, 'current_connection') and self.parser.current_connection):
-            self.log_message("Fetching fresh VPN status from device...")
-            success = self.parser.refresh_status_data()
-            if success:
-                self.log_message("VPN status refreshed from device")
-            else:
-                self.log_message("Failed to refresh from device, showing cached data")
+        if manual_refresh and self.parser and getattr(self.parser, 'current_connection', None):
+            self._refresh_from_device("VPN status", self.refresh_vpn_status)
+            return
         
         if not hasattr(self.parser, 'last_vpn_status') or not self.parser.last_vpn_status:
             self.log_message("No VPN status data available")
@@ -1069,14 +1097,9 @@ class RouterConfigParserUI:
         if not hasattr(self, 'bgp_tree'):
             return  # BGP Status tab isn't enabled/built -- nothing to refresh
         # If manually triggered and we have an active connection, fetch fresh data
-        if manual_refresh and (hasattr(self, 'parser') and self.parser and 
-            hasattr(self.parser, 'current_connection') and self.parser.current_connection):
-            self.log_message("Fetching fresh BGP status from device...")
-            success = self.parser.refresh_status_data()
-            if success:
-                self.log_message("BGP status refreshed from device")
-            else:
-                self.log_message("Failed to refresh from device, showing cached data")
+        if manual_refresh and self.parser and getattr(self.parser, 'current_connection', None):
+            self._refresh_from_device("BGP status", self.refresh_bgp_status)
+            return
         
         if not hasattr(self.parser, 'last_bgp_status') or not self.parser.last_bgp_status:
             self.log_message("No BGP status data available")
@@ -1437,13 +1460,9 @@ class RouterConfigParserUI:
             return
         
         # If manually triggered and we have an active connection, fetch fresh data
-        if manual_refresh and (hasattr(self.parser, 'current_connection') and self.parser.current_connection):
-            self.log_message("Fetching fresh VPN traffic data from device...")
-            success = self.parser.refresh_status_data()
-            if success:
-                self.log_message("VPN traffic data refreshed from device")
-            else:
-                self.log_message("Failed to refresh from device, showing cached data")
+        if manual_refresh and getattr(self.parser, 'current_connection', None):
+            self._refresh_from_device("VPN traffic data", self.refresh_vpn_traffic_status)
+            return
             
         # Clear existing data
         self.traffic_tree.delete(*self.traffic_tree.get_children())

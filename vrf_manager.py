@@ -10,6 +10,11 @@ class VRFManager:
     def __init__(self, config_parser):
         self.parser = config_parser
         
+    # A community whose second half is exactly 6300 (Primary) or 6200
+    # (Secondary): '65000:6300' but not '65000:63000' or '6300:100'.
+    _PRIMARY = re.compile(r'(?<![\w:])\d+:6300(?![\w:])')
+    _SECONDARY = re.compile(r'(?<![\w:])\d+:6200(?![\w:])')
+
     def _identify_vrf_site_role(self):
         """Identifies the primary/secondary site role for each VRF based on BGP communities."""
         for vrf_name, vrf_data in self.parser.vrfs.items():
@@ -22,10 +27,10 @@ class VRFManager:
                     if rm_name in self.parser.route_maps:
                         for rm_line in self.parser.route_maps[rm_name]:
                             if 'set community' in rm_line:
-                                if ':6300' in rm_line:
+                                if self._PRIMARY.search(rm_line):
                                     vrf_data['site_role'] = 'Primary'
                                     break # Found primary, no need to check further for this VRF
-                                elif ':6200' in rm_line:
+                                elif self._SECONDARY.search(rm_line):
                                     vrf_data['site_role'] = 'Secondary'
                                     # Don't break yet, a primary might override secondary
                         if vrf_data['site_role'] == 'Primary':

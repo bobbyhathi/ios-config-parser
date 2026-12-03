@@ -11,6 +11,7 @@ Integrates with existing JumphostConnector and creates a tab interface
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox, filedialog
 from datetime import datetime
+import threading
 from threading import Thread
 
 
@@ -408,7 +409,8 @@ class CommandExecutorTab:
         def execute_thread():
             try:
                 self.parser_ui.log_message(f"Executing command: {command}")
-                output = self.current_connection.send_command(command, read_timeout=30)
+                with self._connection_lock():
+                    output = self.current_connection.send_command(command, read_timeout=30)
                 self.append_output(output + "\n")
                 self.parser_ui.log_message(f"Command executed successfully")
             except Exception as e:
@@ -421,6 +423,14 @@ class CommandExecutorTab:
         # Clear entry
         self.command_entry.delete(0, tk.END)
     
+    def _connection_lock(self):
+        """The lock that keeps one command at a time on the shared connection."""
+        parser = getattr(self.parser_ui, 'parser', None)
+        lock = getattr(parser, 'connection_lock', None)
+        if lock is None:
+            lock = self.__dict__.setdefault('_fallback_lock', threading.RLock())
+        return lock
+
     def execute_quick_command(self, command):
         """Execute a quick command button."""
         self.command_entry.delete(0, tk.END)
@@ -435,6 +445,10 @@ class CommandExecutorTab:
             text: Text to append
             tag: Optional text tag for styling
         """
+        # Commands run in background threads; Tk may only be used from its own.
+        if threading.current_thread() is not threading.main_thread():
+            self.parser_ui.on_ui(self.append_output, text, tag)
+            return
         self.output_text.insert(tk.END, text, tag)
         self.output_text.see(tk.END)
         self.output_text.update_idletasks()
@@ -648,7 +662,8 @@ class CommandExecutorTab:
                         self.append_output(f"[{timestamp}] ({i}/{len(commands)}) ", 'timestamp')
                         self.append_output(f"{cmd}\n", 'command')
                         
-                        output = self.current_connection.send_command(cmd, read_timeout=30)
+                        with self._connection_lock():
+                            output = self.current_connection.send_command(cmd, read_timeout=30)
                         self.append_output(output + "\n\n")
                         
                     except Exception as e:
