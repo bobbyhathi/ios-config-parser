@@ -37,8 +37,9 @@ boundaries into focused modules:
 
 | Module | Responsibility |
 |---|---|
-| `config_parser.py` | Low-level config-block extraction (NAT pools, IP SLA, tracking, generic `crypto ...` blocks) |
-| `vrf_manager.py` | VRF definitions, interfaces, NAT/static routes, BGP, route-maps/prefix-lists, crypto-to-VRF mapping, site-role classification |
+| `iosstd_adapter.py` | Decides which lines belong to each VRF, using [iosstd](https://github.com/bobbyhathi/ios-config-standardizer), and sorts them into the per-VRF data the app reads |
+| `config_parser.py` | The per-VRF data structure, plus the router-wide block lists used for the global IKEv2/IPsec summary |
+| `vrf_manager.py` | Site-role classification and VRF summaries |
 | `vpn_monitor.py` | Parses live `show crypto session` / `show crypto ipsec sa` output into VPN status + traffic-flow data |
 | `bgp_manager.py` | Parses live BGP status output per VRF |
 | `jumphost_connector.py` | SSH connectivity: direct, or via jumphost port-forwarding |
@@ -53,6 +54,19 @@ boundaries into focused modules:
 `router_config_parser.py` has no GUI dependency, so the parsing engine can
 be driven headlessly (see the snippet under [Usage](#headless-use)) --
 handy for batch-processing a directory of config backups, or for tests.
+
+### How a VRF's config is found
+
+The slicing is done by `iosstd`, the engine of
+[ios-config-standardizer](https://github.com/bobbyhathi/ios-config-standardizer),
+so both tools agree on it and its tests cover both. A VRF's config is its
+definition, its interfaces (by `vrf forwarding`), its BGP address-families
+under their real `router bgp` header, its NAT rules and static routes, and
+everything those name, followed outwards: route-maps, prefix-lists, ACLs,
+NAT pools, the crypto chain, tracks and IP SLAs. IKEv2 policies go to every
+VRF whose tunnels they would serve, so a policy in the global table is
+shared. Lines are kept exactly as written, in the router's order.
+`RouterConfigParser.shared_objects` lists what more than one VRF uses.
 
 ## Modular tabs & the Settings window
 
@@ -100,6 +114,14 @@ source .venv/bin/activate        # .venv\Scripts\activate on Windows
 pip install -r requirements.txt
 ```
 
+`requirements.txt` installs `iosstd` from GitHub. If you also work on
+ios-config-standardizer in a folder next to this one, install that copy
+instead, so changes to it show up here straight away:
+
+```bash
+pip install -e ../ios-config-standardizer
+```
+
 `tkinter` ships with the Python standard library on Windows/Linux. On
 macOS with Homebrew Python you'll also need:
 
@@ -137,6 +159,14 @@ from router_config_parser import RouterConfigParser
 rcp = RouterConfigParser(output_dir="vrf_outputs")
 ok, vrf_names = rcp.parse_configuration("path/to/running-config.txt")
 ```
+
+### Tests
+
+```bash
+python -m pytest
+```
+
+The tests use synthetic configs only, and need no device or SSH access.
 
 ## Sample data
 

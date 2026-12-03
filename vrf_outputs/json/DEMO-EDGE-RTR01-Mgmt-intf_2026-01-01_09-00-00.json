@@ -1,13 +1,12 @@
 {
   "definition": [
-    "vrf definition Mgmt-intf\n",
-    " !\n",
-    " address-family ipv4\n",
-    " exit-address-family\n",
-    " !\n",
-    " address-family ipv6\n",
-    " exit-address-family\n",
-    "!\n"
+    "vrf definition Mgmt-intf",
+    " !",
+    " address-family ipv4",
+    " exit-address-family",
+    " !",
+    " address-family ipv6",
+    " exit-address-family"
   ],
   "interfaces": [],
   "nat": [],

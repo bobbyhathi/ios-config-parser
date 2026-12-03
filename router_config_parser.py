@@ -9,6 +9,7 @@ import re
 import time
 from datetime import datetime
 
+import iosstd_adapter
 from config_parser import ConfigParser
 from vrf_manager import VRFManager
 from vpn_monitor import VPNMonitor
@@ -26,6 +27,8 @@ class RouterConfigParser:
         self.last_config = None
         self.last_vpn_status = None
         self.last_bgp_status = None
+        self.slices = {}          # VRF name -> iosstd VrfSlice, from the last parse
+        self.shared_objects = []  # objects more than one VRF uses
         
         # Initialize component classes
         self.config_parser = ConfigParser(gui_callback, debug_mode)
@@ -261,46 +264,16 @@ class RouterConfigParser:
             self.config_parser.ip_sla = self.config_parser.extract_ip_sla(config_lines)
             self.config_parser.tracking = self.config_parser.extract_tracking(config_lines)
     
-            # DEBUG: Check if we can find route-maps manually (only in debug mode)
-            if self.debug_mode:
-                self.log("=== DEBUG: Searching for route-maps in config ===", debug_level=True)
-                route_map_lines = [line for line in config_lines if line.strip().startswith('route-map ')]
-                self.log(f"Found {len(route_map_lines)} route-map lines in config", debug_level=True)
-                for line in route_map_lines[:5]:  # Show first 5
-                    self.log(f"  Route-map line: {line.strip()}", debug_level=True)
-            
-            # Parse route-maps and prefix-lists FIRST
-            self.log("=== Calling _parse_route_maps_and_prefix_lists ===", debug_level=True)
-            self.vrf_manager._parse_route_maps_and_prefix_lists(config_lines)
-            self.log(f"After parsing, found {len(self.config_parser.route_maps)} route-maps", debug_level=True)
-    
-            # Parse VRFs
-            self.vrf_manager.parse_vrf_definitions(config_lines)
-    
-            # Parse interfaces
-            self.vrf_manager.parse_interfaces(config_lines)
-    
-            # Parse BGP
-            self.vrf_manager._parse_bgp(config_lines)                 
-    
-            # Parse NAT and static routes
-            self.vrf_manager._parse_nat_and_static_routes(config_lines)
-                    
-            # Map which extended ACLs are referenced in NAT configs
-            self.vrf_manager._map_acls_to_vrfs()
-    
-            # Map IP SLA and tracking to VRFs
-            self.vrf_manager._map_sla_and_tracking_to_vrfs()
-    
-            # Add relevant prefix-lists to VRFs
-            self.vrf_manager._map_prefix_lists_to_vrfs()
-            
+            # Which lines belong to each VRF is decided by iosstd (see
+            # iosstd_adapter.py); this sorts them into self.config_parser.vrfs.
+            self.slices, self.shared_objects = iosstd_adapter.populate(
+                self.config_parser, config_lines)
+            for vrf in self.slices:
+                self.log(f"Found VRF: {vrf}")
+
             # Identify VRF site roles
             self.vrf_manager._identify_vrf_site_role()
-    
-            # Extract VRF-specific crypto configurations
-            self.vrf_manager._extract_vrf_crypto_configs(config_lines)
-    
+
             # If preview_only mode, just return the parsed VRFs
             if preview_only:
                 return True, list(self.config_parser.vrfs.keys())
@@ -313,23 +286,6 @@ class RouterConfigParser:
         except Exception as e:
             self.log(f"Error during processing: {str(e)}")  # This is NOT debug level
             return False, []
-
-    def normalize_route_map(self, rm_lines):
-        """
-        Remove accidental nested indentation so each route-map block is flat.
-        """
-        normalized = []
-        for line in rm_lines:
-            stripped = line.lstrip()
-            # If it's a route-map definition, force no indent
-            if stripped.startswith("route-map "):
-                normalized.append(stripped)
-            # If it's a continuation under the same route-map (match/set/call/set community/etc.)
-            else:
-                # Keep exactly 1 indent level (2 spaces)
-                normalized.append("  " + stripped)
-        return normalized
-
 
     def _write_output_files(self, selected_vrf, config_date, device_name):
         """Write the parsed configuration to output files."""
@@ -370,111 +326,13 @@ class RouterConfigParser:
                 output_filename = os.path.join(output_dir, f"{device_name}-{vrf}.txt")
 
             with open(output_filename, "w") as f:
-                # Write header (missing "\n"s here used to mash these three
-                # lines into one unreadable line -- fixed).
                 f.write(f"! Extracted from {os.path.basename(self.INPUT_FILE) if hasattr(self, 'INPUT_FILE') else 'live device'}\n")
                 if config_date:
                     f.write(f"! Last config change: {config_date.replace('_', ' ')}\n")
-                    f.write("!\n")
-
-
-####Working code
-            # Format and write the configuration
-#                formatted_config = self.config_parser.format_config_for_output([
-#                    "! VRF Definition",
-#                    *data['definition'],
-#                    "",
-#                    "! Interfaces",
-#                    *[line for iface in data['interfaces'] for line in iface],
-#                    ""
-#                ])
-#                f.write('\n'.join(formatted_config) + '\n')
-##########
-
-                # ---- VRF DEFINITION SECTION ----
-                vrf_section = [
-                    "! VRF Definition",
-                    *data['definition'],
-                    ""
-                ]
-                
-                formatted_vrf = self.config_parser.format_config_for_output(vrf_section)
-                f.write('\n'.join(formatted_vrf) + '\n')
-                
-                
-                # ---- INTERFACES SECTION ----
-                interfaces_section = [
-                    "! Interfaces",
-                    *[line for iface in data['interfaces'] for line in iface],
-                    ""
-                ]
-                
-                formatted_intf = self.config_parser.format_config_for_output(interfaces_section)
-                f.write('\n'.join(formatted_intf) + '\n')
-
-
-                sections = [
-                    ("NAT inside Statements", data['nat']),
-                    ("NAT outside Statements", data['nat_outside']),
-                    ("NAT inside dynamic Statement", data['nat_inside_dynamic']),
-                    ("NAT inside dynamic (route-map) Statement", data.get('nat_inside_dynamic2', [])),
-                    ("NAT Pool Configuration", data['nat_pool']),
-                    ("Access Control Lists", [line for acl in data['acls'].values() for line in acl]),
-                    ("Extended Access Control Lists", [line for acl in data['ext_acls'].values() for line in acl]),
-                    ("IP SLA Configurations", [line for block in data['ip_sla'] for line in block]),
-                    ("Tracking Configurations", [line for block in data['tracking'] for line in block]),
-                    ("BGP Config", data['bgp']),
-                    ("Static Routes", data['static_routes']),
-                    ("Route Maps", [
-                        line
-                        for rm in data['route_maps']
-                        if rm in self.config_parser.route_maps
-                        for line in self.normalize_route_map(self.config_parser.route_maps[rm])
-                    ]),
-
-                    ("Prefix Lists", [
-                        line
-                        for pf in data['prefix_lists']
-                        if pf in self.config_parser.prefix_lists
-                        for line in self.config_parser.prefix_lists[pf]
-                    ])
-                   # ("Route Maps", [line for rm in data['route_maps'] if rm in self.config_parser.route_maps for line in self.config_parser.route_maps[rm]]),
-                   # ("Prefix Lists", [line for pf in data['prefix_lists'] if pf in self.config_parser.prefix_lists for line in self.config_parser.prefix_lists[pf]])
-                ]
-
-                for section_name, section_lines in sections:
-                    if section_lines:
-                        formatted_section = self.config_parser.format_config_for_output([
-                            f"! {section_name}",
-                            *section_lines,
-                            ""
-                        ])
-                        f.write('\n'.join(formatted_section) + '\n')
-
-                # Write crypto configurations if they exist
-                crypto_sections = [
-                    ("IKEv2 Keyrings", data['ikev2']['keyring']),
-                    ("IKEv2 Proposals", data['ikev2']['proposal']),
-                    ("IKEv2 Policies", data['ikev2']['policy']),
-                    ("IKEv2 Profiles", data['ikev2']['profile']),
-                    ("IPSec Transform Sets", data['ipsec']['transform_set']),
-                    ("IPSec Profiles", data['ipsec']['profile'])
-                ]
-
-                has_crypto = any(any(items) for _, items in crypto_sections)
-                if has_crypto:
-                    f.write("! Crypto Configurations\n")
-                    for section_name, section_items in crypto_sections:
-                        if section_items:
-                            formatted_section = self.config_parser.format_config_for_output([
-                                f"! {section_name}",
-                                *[line for item in section_items for line in item],
-                                ""
-                            ])
-                            f.write('\n'.join(formatted_section) + '\n')
-
-                # Write footer
-                f.write("!")
+                f.write("!\n")
+                # The VRF's lines exactly as the router has them, in the
+                # router's order, which is also an order IOS accepts.
+                f.write("\n".join(self.get_vrf_config(vrf)) + "\n!\n")
 
         # Output global IPSec and IKEv2 configurations (only when processing all VRFs)
         if not selected_vrf:
@@ -545,151 +403,10 @@ class RouterConfigParser:
 
     
     def get_vrf_config(self, vrf_name):
-        """Return the raw configuration lines for a specific VRF"""
-        if vrf_name not in self.config_parser.vrfs:
+        """Return a VRF's configuration lines, exactly as written on the router."""
+        if vrf_name not in self.slices:
             return None
-        
-        data = self.config_parser.vrfs[vrf_name]
-        config_lines = []
-    
-        try:
-           # VRF Definition
-            config_lines.extend(data['definition'])
-            config_lines.append('')
-        
-           # Interfaces
-            for iface in data['interfaces']:
-                config_lines.extend(iface)
-                config_lines.append('')
-            
-           # NAT configurations
-            if data['nat']:
-                config_lines.extend(data['nat'])
-                config_lines.append('')
-            
-            if data['nat_outside']:
-                config_lines.extend(data['nat_outside'])
-                config_lines.append('')
-            
-            if data['nat_inside_dynamic']:
-                config_lines.extend(data['nat_inside_dynamic'])
-                config_lines.append('')
-
-            if data.get('nat_inside_dynamic2'):
-                config_lines.extend(data['nat_inside_dynamic2'])
-                config_lines.append('') 
-            
-            if data['nat_pool']:
-                config_lines.extend(data['nat_pool'])
-                config_lines.append('')
-            
-            # ACLs
-            if data['acls']:
-                config_lines.append('!')
-                config_lines.append('! ACL & Extended ACL details')
-                config_lines.append('!')
-                for acl_name, acl_lines in data['acls'].items():
-                    config_lines.extend(acl_lines)
-                    config_lines.append('')
-                
-            if data['ext_acls']:
-                for ext_acl_name, ext_acl_lines in data['ext_acls'].items():
-                    config_lines.extend(ext_acl_lines)
-                    config_lines.append('')
-                
-            # IP SLA and Tracking
-            if data['ip_sla']:
-                for sla in data['ip_sla']:
-                    config_lines.extend(sla)
-                    config_lines.append('')
-                
-            if data['tracking']:
-                for track in data['tracking']:
-                    config_lines.extend(track)
-                    config_lines.append('')
-                
-            # BGP and static routes
-            if data['bgp']:
-                config_lines.append('!')
-                config_lines.append('! BGP configuration')
-                config_lines.append('!')
-                config_lines.extend(data['bgp'])
-                config_lines.append('')
-            
-            if data['static_routes']:
-                config_lines.append('!')
-                config_lines.append('! Static Routes')
-                config_lines.append('!')
-                config_lines.extend(data['static_routes'])
-                config_lines.append('')
-                
-            # Route-maps and prefix-lists
-            if hasattr(self.config_parser, 'route_maps') and hasattr(self.config_parser, 'prefix_lists'):
-                # Add route-maps referenced by this VRF
-                if data['route_maps']:
-                    config_lines.append('!')
-                    config_lines.append('! Route Maps')
-                    config_lines.append('!')
-                    for rm in sorted(data['route_maps']):
-                        if rm in self.config_parser.route_maps:
-                            config_lines.extend(self.config_parser.route_maps[rm])
-                            config_lines.append('')
-            
-            # Add prefix-lists referenced by this VRF
-            if data['prefix_lists']:
-                config_lines.append('! Prefix Lists')
-                for pf in sorted(data['prefix_lists']):
-                    if pf in self.config_parser.prefix_lists:
-                        config_lines.extend(self.config_parser.prefix_lists[pf])
-                        config_lines.append('')
-            
-        
-            # Crypto configurations
-            if (data['ikev2']['keyring'] or data['ikev2']['policy'] or 
-                data['ikev2']['profile'] or data['ikev2']['proposal'] or
-                data['ipsec']['profile'] or data['ipsec']['transform_set']):
-            
-                if data['ikev2']['keyring']:
-                    for keyring in data['ikev2']['keyring']:
-                        config_lines.extend(keyring)
-                        config_lines.append('')
-            
-                if data['ikev2']['proposal']:
-                    for proposal in data['ikev2']['proposal']:
-                        config_lines.extend(proposal)
-                        config_lines.append('')
-            
-                if data['ikev2']['policy']:
-                    for policy in data['ikev2']['policy']:
-                        config_lines.extend(policy)
-                        config_lines.append('')
-            
-                if data['ikev2']['profile']:
-                    for profile in data['ikev2']['profile']:
-                        config_lines.extend(profile)
-                        config_lines.append('')
-            
-                if data['ipsec']['transform_set']:
-                    for ts in data['ipsec']['transform_set']:
-                        config_lines.extend(ts)
-                        config_lines.append('')
-            
-                if data['ipsec']['profile']:
-                    for profile in data['ipsec']['profile']:
-                        config_lines.extend(profile)
-                        config_lines.append('')
-                    
-            return config_lines
-            
-        except Exception as e:
-            self.log(f"Error generating VRF config: {str(e)}")
-            return [f"Error generating configuration for VRF {vrf_name}"]
-
-    def format_config_for_output(self, config_lines):
-        """Format configuration lines for file output with proper Cisco formatting."""
-        return self.config_parser.format_config_for_output(config_lines)
-
-    
+        return self.slices[vrf_name].config.splitlines()
 
     def _is_profile_used_by_other_vrfs(self, profile_name, current_vrf):
         """Check if a crypto profile is used by other VRFs"""
