@@ -12,6 +12,9 @@ import os
 from tab_registry import TAB_ORDER
 
 SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json")
+# settings.json is local and untracked (it holds paths to real backups); until
+# the Settings window first saves it, start from the tracked example.
+EXAMPLE_SETTINGS_FILE = SETTINGS_FILE + ".example"
 
 DEFAULT_SETTINGS = {
     "enabled_tabs": list(TAB_ORDER),
@@ -22,7 +25,8 @@ DEFAULT_SETTINGS = {
 
 
 def load_settings(path=None):
-    path = path or SETTINGS_FILE
+    if path is None:
+        path = SETTINGS_FILE if os.path.exists(SETTINGS_FILE) else EXAMPLE_SETTINGS_FILE
     if not os.path.exists(path):
         return dict(DEFAULT_SETTINGS)
     try:

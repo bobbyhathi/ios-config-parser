@@ -10,6 +10,6 @@ venv/
 # OS cruft
 .DS_Store
 
-# Local settings override (settings.json ships with sane defaults and is tracked;
-# uncomment if you'd rather each clone start from devices.json.example-style setup)
-# settings.json
+# Local settings: the Settings window writes paths to real config backups here.
+# A fresh clone starts from settings.json.example.
+settings.json
