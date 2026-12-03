@@ -5,6 +5,7 @@ headlessly (no tkinter) -- see main.py / ui.py for the GUI front-end.
 """
 import json
 import os
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -38,6 +39,9 @@ class RouterConfigParser:
         # parsing, so no output (files, preview, JSON) carries them.
         self.redact = redact
         self.redactions = []      # what the last parse removed: line and kind, never the value
+        # One command at a time on the device connection: the UI's refresh
+        # buttons and the Command Executor tab share it, from their own threads.
+        self.connection_lock = threading.RLock()
         self.last_error = None    # why the last parse failed, for the UI to show
         
         # Initialize component classes
@@ -86,6 +90,10 @@ class RouterConfigParser:
 
     def fetch_live_config(self, device_name):
         """Get running config and status from live device with enhanced error handling"""
+        with self.connection_lock:
+            return self._fetch_live_config(device_name)
+
+    def _fetch_live_config(self, device_name):
         max_retries = 2
         retry_delay = 5  # seconds
         
@@ -176,6 +184,10 @@ class RouterConfigParser:
     
     def refresh_status_data(self):
         """Refresh VPN and BGP status from existing connection without full reconnect"""
+        with self.connection_lock:
+            return self._refresh_status_data()
+
+    def _refresh_status_data(self):
         if not self.current_connection:
             self.log("No active connection to refresh from")
             return False

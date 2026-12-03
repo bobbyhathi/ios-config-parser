@@ -1,14 +1,41 @@
 #!/usr/bin/env python3
 """
-Simple Multi-Device VRF Analysis - Uses Existing Connections
-No threading issues - just reuses connections from main GUI
+Multi-device VRF analysis: connects to several devices, then parses each
+one's config and checks its VPN sessions.
+
+Device commands take seconds each, so they run in one background worker,
+one device at a time, and the window stays responsive. Every widget update
+is handed to the Tk thread with gui.on_ui().
 """
 
+import re
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import json
 import csv
 from datetime import datetime
+from threading import Thread
+
+
+_TUNNEL = re.compile(r'^(?:Tu|Tunnel)(\d+)$', re.IGNORECASE)
+
+
+def tunnel_number(interface):
+    """'Tu10' or 'Tunnel10' -> '10'; None for anything else (so Tu1 never matches Tu10)."""
+    match = _TUNNEL.match(interface or "")
+    return match.group(1) if match else None
+
+
+def session_state(status):
+    """'UP' or 'DOWN' for a crypto session status ('UA', 'D', 'UP-ACTIVE',
+    'DOWN-NEGOTIATING', ...), or None. It used to count any status with a
+    'U' in it as up, which includes DOWN-NEGOTIATING."""
+    status = (status or "").upper()
+    if status.startswith("U"):
+        return "UP"
+    if status.startswith("D"):
+        return "DOWN"
+    return None
 
 
 class SimpleMultiDeviceAnalysis:
@@ -17,6 +44,47 @@ class SimpleMultiDeviceAnalysis:
     def __init__(self, gui):
         self.gui = gui
         self.device_connections = {}  # {device_name: connection}
+        self._busy = None             # what the background worker is doing, if anything
+
+    # ---- background work ---------------------------------------------------
+
+    def _start(self, label, work):
+        """Run work() in the background; one job at a time, since jobs share connections."""
+        if self._busy:
+            messagebox.showinfo("Busy", f"Still busy: {self._busy}. Try again when it finishes.")
+            return
+        self._busy = label
+
+        def job():
+            try:
+                work()
+            except Exception as e:
+                self.gui.log_message(f"✗ {label} failed: {type(e).__name__}: {e}")
+            finally:
+                self.gui.on_ui(self._finished)
+        Thread(target=job, daemon=True).start()
+
+    def _finished(self):
+        self._busy = None
+        self.update_connection_status()
+
+    def _set_device_row(self, device_name, status=None, vrfs=None, vpn_up=None, vpn_down=None, tag=None):
+        """Update (or add) a device's row in the connected-devices table. Tk thread only."""
+        for item in self.connected_tree.get_children():
+            values = list(self.connected_tree.item(item)['values'])
+            if values and values[0] == device_name:
+                break
+        else:
+            item, values = self.connected_tree.insert('', 'end', values=(device_name, '-', '-', '-', '-')), \
+                [device_name, '-', '-', '-', '-']
+        values += ['-'] * (5 - len(values))
+        for index, value in ((1, status), (2, vrfs), (3, vpn_up), (4, vpn_down)):
+            if value is not None:
+                values[index] = value
+        self.connected_tree.item(item, values=tuple(values), tags=(tag or 'connected',))
+
+    def _add_result_row(self, values, tag):
+        self.results_tree.insert('', 'end', values=values, tags=(tag,))
         
     def create_multi_device_tab(self):
         """Create improved multi-device analysis tab with better layout"""
@@ -223,30 +291,29 @@ class SimpleMultiDeviceAnalysis:
             return
         
         devices = [self.device_listbox.get(i) for i in selected_indices]
+        self._start("connecting", lambda: self._connect(devices))
+
+    def _connect(self, devices):
+        """Background: connect to each device in turn."""
         self.gui.log_message(f"=== Connecting to {len(devices)} devices ===")
-        
+
         for device_name in devices:
             try:
                 self.gui.log_message(f"Connecting to {device_name}...")
                 
-                # Use parser's connection method (runs on main thread - no issues!)
                 connection = self.gui.parser.connect_via_jumphost(device_name)
                 
                 if connection:
                     self.device_connections[device_name] = connection
                     self.gui.log_message(f"✓ {device_name} connected")
                     
-                    # Update connected tree with initial status
-                    self.connected_tree.insert('', 'end', 
-                                              values=(device_name, 'Connected', '-', '-', '-'),
-                                              tags=('connected',))
+                    self.gui.on_ui(self._set_device_row, device_name, status='Connected')
                 else:
                     self.gui.log_message(f"✗ {device_name} failed to connect")
                     
             except Exception as e:
                 self.gui.log_message(f"✗ {device_name}: {str(e)}")
         
-        self.update_connection_status()
         self.gui.log_message(f"=== Connection complete: {len(self.device_connections)} devices connected ===")
     
     def refresh_vpn_status(self):
@@ -255,9 +322,13 @@ class SimpleMultiDeviceAnalysis:
             messagebox.showwarning("No Connections", "No devices connected")
             return
         
+        self._start("refreshing VPN status", self._refresh_vpn_status)
+
+    def _refresh_vpn_status(self):
+        """Background: count up and down sessions on each device."""
         self.gui.log_message("=== Refreshing VPN status ===")
-        
-        for device_name, connection in self.device_connections.items():
+
+        for device_name, connection in list(self.device_connections.items()):
             try:
                 # Get VPN status
                 vpn_output = connection.send_command("show crypto session brief", read_timeout=30)
@@ -268,21 +339,14 @@ class SimpleMultiDeviceAnalysis:
                 for line in vpn_output.splitlines():
                     if line.strip() and not line.startswith(('Status:', 'Peer', 'ivrf', '===', ' ')):
                         parts = line.split()
-                        if len(parts) > 0:
-                            status_col = parts[-1]
-                            if 'UA' in status_col or 'U' in status_col:
+                        if parts:
+                            state = session_state(parts[-1])
+                            if state == "UP":
                                 vpn_up += 1
-                            elif 'D' in status_col:
+                            elif state == "DOWN":
                                 vpn_down += 1
-                
-                # Update connected tree
-                for item in self.connected_tree.get_children():
-                    if self.connected_tree.item(item)['values'][0] == device_name:
-                        current = self.connected_tree.item(item)['values']
-                        self.connected_tree.item(item, values=(
-                            device_name, current[1], current[2], vpn_up, vpn_down
-                        ))
-                        break
+
+                self.gui.on_ui(self._set_device_row, device_name, vpn_up=vpn_up, vpn_down=vpn_down)
                 
                 self.gui.log_message(f"  {device_name}: {vpn_up} UP, {vpn_down} DOWN")
                 
@@ -293,6 +357,9 @@ class SimpleMultiDeviceAnalysis:
     
     def disconnect_all(self):
         """Disconnect all devices"""
+        if self._busy:
+            messagebox.showinfo("Busy", f"Still busy: {self._busy}. Disconnect when it finishes.")
+            return
         for device_name, connection in list(self.device_connections.items()):
             try:
                 connection.disconnect()
@@ -315,12 +382,15 @@ class SimpleMultiDeviceAnalysis:
             messagebox.showwarning("No Connections", "Please connect to devices first")
             return
         
-        self.gui.log_message(f"=== Analyzing {len(self.device_connections)} devices ===")
         self.results_tree.delete(*self.results_tree.get_children())
-        
+        self._start("analysing devices", self._analyze)
+
+    def _analyze(self):
+        """Background: fetch, parse and check VPNs on each device in turn."""
+        self.gui.log_message(f"=== Analyzing {len(self.device_connections)} devices ===")
         total_vrfs = 0
-        
-        for device_name, connection in self.device_connections.items():
+
+        for device_name, connection in list(self.device_connections.items()):
             try:
                 self.gui.log_message(f"Analyzing {device_name}...")
                 
@@ -378,17 +448,7 @@ class SimpleMultiDeviceAnalysis:
                     self.gui.log_message(f"  {device_name}: Could not get config date: {str(e)}")
                     config_date = 'Unknown'
                 
-                # Update connected tree with VRF count and config date
-                for item in self.connected_tree.get_children():
-                    if self.connected_tree.item(item)['values'][0] == device_name:
-                        current = self.connected_tree.item(item)['values']
-                        # Keep VPN status if already there, otherwise show dash
-                        vpn_up = current[3] if len(current) > 3 else '-'
-                        vpn_down = current[4] if len(current) > 4 else '-'
-                        self.connected_tree.item(item, values=(
-                            device_name, 'Analyzed', vrf_count, vpn_up, vpn_down
-                        ), tags=('connected',))
-                        break
+                self.gui.on_ui(self._set_device_row, device_name, status='Analyzed', vrfs=vrf_count)
                 
                 # Extract VRF summaries (filter out MGMT-intf and VTI-extranet - case insensitive)
                 excluded_vrfs = ['mgmt-intf', 'vti-extranet']
@@ -439,7 +499,7 @@ class SimpleMultiDeviceAnalysis:
                     # Determine row tag based on VPN status
                     row_tag = 'success' if 'UP' in vpn_info['status'] else 'error' if 'DOWN' in vpn_info['status'] else 'success'
                     
-                    self.results_tree.insert('', 'end', values=(
+                    self.gui.on_ui(self._add_result_row, (
                         device_name,
                         config_date,
                         vrf_name,
@@ -455,7 +515,7 @@ class SimpleMultiDeviceAnalysis:
                         vpn_info['peer_ip'],
                         vpn_info['uptime'],
                         vpn_info['description']
-                    ), tags=(row_tag,))
+                    ), row_tag)
                     
                     vrfs_analyzed += 1
                     total_vrfs += 1
@@ -487,9 +547,8 @@ class SimpleMultiDeviceAnalysis:
                     for line in vpn_output.splitlines():
                         if line.strip() and not line.startswith(('Status:', 'Peer', 'ivrf', '===', ' ')):
                             parts = line.split()
-                            if len(parts) >= 2 and 'Tu' in parts[1]:
-                                # Extract tunnel number
-                                tunnel_num = ''.join(filter(str.isdigit, parts[1]))
+                            if len(parts) >= 2 and tunnel_number(parts[1]):
+                                tunnel_num = tunnel_number(parts[1])
                                 if tunnel_num and tunnel_num not in vrf_tunnels:
                                     # This VPN is not in any VRF
                                     peer_ip = parts[0] if parts else '-'
@@ -497,7 +556,7 @@ class SimpleMultiDeviceAnalysis:
                                     uptime = parts[-2] if len(parts) > 2 else '-'
                                     status = parts[-1] if parts else '-'
                                     
-                                    status_text = 'UP' if 'UA' in status or 'U' in status else 'DOWN' if 'D' in status else 'Unknown'
+                                    status_text = session_state(status) or 'Unknown'
                                     
                                     orphan_vpns.append({
                                         'tunnel': tunnel_name,
@@ -522,7 +581,7 @@ class SimpleMultiDeviceAnalysis:
                             description = '-'
                         
                         row_tag = 'success' if vpn['status'] == 'UP' else 'error'
-                        self.results_tree.insert('', 'end', values=(
+                        self.gui.on_ui(self._add_result_row, (
                             device_name,
                             config_date,
                             '** NO VRF **',
@@ -538,7 +597,7 @@ class SimpleMultiDeviceAnalysis:
                             vpn['peer_ip'],
                             vpn['uptime'],
                             description
-                        ), tags=(row_tag,))
+                        ), row_tag)
                         total_vrfs += 1
                     
                     if orphan_vpns:
@@ -549,12 +608,12 @@ class SimpleMultiDeviceAnalysis:
                 
             except Exception as e:
                 self.gui.log_message(f"✗ {device_name}: {str(e)}")
-                # Add error row
-                self.results_tree.insert('', 'end', values=(
+                self.gui.on_ui(self._add_result_row, (
                     device_name, 'ERROR', str(e)[:50], '', '', '', '', '', '', ''
-                ), tags=('error',))
-        
-        self.summary_label.config(text=f"Total: {len(self.device_connections)} devices, {total_vrfs} VRFs")
+                ), 'error')
+
+        self.gui.on_ui(self.summary_label.config,
+                       text=f"Total: {len(self.device_connections)} devices, {total_vrfs} VRFs")
         self.gui.log_message(f"=== Analysis complete: {total_vrfs} VRFs from {len(self.device_connections)} devices ===")
     
     def is_tunnel_interface(self, iface_block):
@@ -657,9 +716,9 @@ class SimpleMultiDeviceAnalysis:
                 # Look for lines with this tunnel number
                 for line in vpn_output.splitlines():
                     # Check if tunnel number appears in this line
-                    if f'Tu{tunnel_num}' in line or f'Tunnel{tunnel_num}' in line:
+                    parts = line.split()
+                    if len(parts) >= 2 and tunnel_number(parts[1]) == tunnel_num:
                         found = True
-                        parts = line.split()
                         
                         # Extract peer IP (first column)
                         if len(parts) > 0:
@@ -674,11 +733,11 @@ class SimpleMultiDeviceAnalysis:
                         descriptions.append(tunnel_descriptions.get(tunnel_num, '-'))
                         
                         # Status is last column
-                        status_col = parts[-1] if parts else ''
-                        if 'UA' in status_col or 'U' in status_col:
+                        state = session_state(parts[-1])
+                        if state == "UP":
                             up_count += 1
                             self.gui.log_message(f"  [{device_name}] Tunnel{tunnel_num}: UP (peer={parts[0] if parts else '?'})")
-                        elif 'D' in status_col:
+                        elif state == "DOWN":
                             down_count += 1
                             self.gui.log_message(f"  [{device_name}] Tunnel{tunnel_num}: DOWN")
                         break
