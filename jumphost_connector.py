@@ -9,6 +9,7 @@ import socket
 
 from netmiko import ConnectHandler
 
+from credentials import resolve
 from host_keys import HostKeys
 
 
@@ -71,7 +72,8 @@ class JumphostConnector:
         if device_name not in self.parser.devices:
             raise ValueError(f"Device {device_name} not found")
 
-        device = self.parser.devices[device_name]
+        # Passwords marked "keychain" in devices.json are read here, when needed.
+        device = resolve("device", device_name, self.parser.devices[device_name])
         jumphost_name = device.get("jumphost")
 
         if not jumphost_name:
@@ -82,7 +84,7 @@ class JumphostConnector:
         if jumphost_name not in self.parser.jumphosts:
             raise ValueError(f"Jumphost {jumphost_name} not found")
 
-        jumphost = self.parser.jumphosts[jumphost_name]
+        jumphost = resolve("jumphost", jumphost_name, self.parser.jumphosts[jumphost_name])
         self.parser.log(f"Connecting to {device_name} via jumphost {jumphost_name}")
         keys = self._host_keys()
         ssh_jump = None
@@ -203,7 +205,8 @@ class JumphostConnector:
 
                 # Log in to the jumphost (checking its host key) and log out.
                 client = self._connect_jumphost(self._host_keys(), jumphost_name,
-                                                self.parser.jumphosts[jumphost_name],
+                                                resolve("jumphost", jumphost_name,
+                                                        self.parser.jumphosts[jumphost_name]),
                                                 timeout=10, banner_timeout=15)
                 client.close()
                 return True, f"Jumphost {jumphost_name} is reachable"
