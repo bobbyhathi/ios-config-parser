@@ -21,7 +21,11 @@ router config, in a form that's actually reviewable and redeployable.
   Paramiko port-forwarding + Netmiko) to pull running config and check
   VPN/BGP status.
 - **Re-generates output** per VRF: a clean Cisco IOS config extract, a JSON
-  export, and an IPsec/VPN rollback script.
+  export, and a rollback script that removes the VRF and everything only it
+  uses. Anything another VRF or the global configuration still uses is kept
+  and listed, with why; removal runs top-down so nothing is removed while
+  something still points at it. Read it before running it: it drops the
+  VRF's tunnels and BGP peers.
 - **Monitors** live VPN sessions, IPsec SAs, BGP neighbor state and traffic
   counters across one or more connected devices at once.
 
@@ -38,6 +42,7 @@ boundaries into focused modules:
 | Module | Responsibility |
 |---|---|
 | `iosstd_adapter.py` | Decides which lines belong to each VRF, using [iosstd](https://github.com/bobbyhathi/ios-config-standardizer), and sorts them into the per-VRF data the app reads |
+| `rollback.py` | The VRF rollback script: what to remove, what to keep, and in which order |
 | `config_parser.py` | The per-VRF data structure, plus the router-wide block lists used for the global IKEv2/IPsec summary |
 | `vrf_manager.py` | Site-role classification and VRF summaries |
 | `vpn_monitor.py` | Parses live `show crypto session` / `show crypto ipsec sa` output into VPN status + traffic-flow data |
