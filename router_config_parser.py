@@ -6,7 +6,10 @@ headlessly (no tkinter) -- see main.py / ui.py for the GUI front-end.
 import json
 import os
 import time
+import traceback
 from datetime import datetime
+
+from iosstd import redact_secrets
 
 import iosstd_adapter
 import rollback
@@ -18,7 +21,8 @@ from jumphost_connector import JumphostConnector
 
 
 class RouterConfigParser:
-    def __init__(self, config_file="devices.json", output_dir=None, gui_callback=None, debug_mode=False):
+    def __init__(self, config_file="devices.json", output_dir=None, gui_callback=None, debug_mode=False,
+                 redact=True):
         self.config_file = config_file
         self.OUTPUT_DIR = output_dir or os.path.join(os.path.dirname(__file__), "vrf_outputs")
         self.gui_callback = gui_callback
@@ -30,6 +34,11 @@ class RouterConfigParser:
         self.slices = {}          # VRF name -> iosstd VrfSlice, from the last parse
         self.shared_objects = []  # objects more than one VRF uses
         self.global_config = ""   # the lines no VRF claims
+        # Remove pre-shared keys, passwords, hashes and SNMP communities before
+        # parsing, so no output (files, preview, JSON) carries them.
+        self.redact = redact
+        self.redactions = []      # what the last parse removed: line and kind, never the value
+        self.last_error = None    # why the last parse failed, for the UI to show
         
         # Initialize component classes
         self.config_parser = ConfigParser(gui_callback, debug_mode)
@@ -226,6 +235,8 @@ class RouterConfigParser:
     
     def parse_configuration(self, config_source, selected_vrf=None, preview_only=False, device_name=None):
         """Main parsing logic"""
+        self.last_error = None
+        self.redactions = []
         try:
             self.reset_data_structures()
             
@@ -240,7 +251,14 @@ class RouterConfigParser:
                 if not device_name:
                     device_name = "live_device"
             
-            # Debug: Save the raw config for inspection
+            if self.redact:
+                text, self.redactions = redact_secrets(iosstd_adapter.config_text(config_lines))
+                config_lines = [line + "\n" for line in text.splitlines()]
+                if self.redactions:
+                    self.log(f"Removed {len(self.redactions)} secret(s) before parsing "
+                             f"(pre-shared keys, passwords, hashes); outputs show <REMOVED>.")
+
+            # Debug: Save the (redacted) config for inspection
             if self.debug_mode:  # Only save debug config in debug mode
                 debug_path = os.path.join(self.OUTPUT_DIR, "debug_config.txt")
                 with open(debug_path, 'w') as f:
@@ -285,15 +303,17 @@ class RouterConfigParser:
             return True, list(self.config_parser.vrfs.keys())
     
         except Exception as e:
-            self.log(f"Error during processing: {str(e)}")  # This is NOT debug level
+            # Keep the reason: the UI shows it instead of a bare "Parsing failed".
+            self.last_error = f"{type(e).__name__}: {e}"
+            self.log(f"Error during processing: {self.last_error}")
+            self.log(traceback.format_exc().rstrip())
             return False, []
 
     def _write_output_files(self, selected_vrf, config_date, device_name):
         """Write the parsed configuration to output files."""
         if selected_vrf:
             if selected_vrf not in self.config_parser.vrfs:
-                self.log(f"Error: VRF {selected_vrf} not found")
-                return False, []
+                raise ValueError(f"VRF {selected_vrf} not found in the configuration")
             
             vrfs_to_process = [selected_vrf]
             # NOTE: this used to be hardcoded to ~/ios/vrf_outputs/deployed/<vrf>,
@@ -330,6 +350,9 @@ class RouterConfigParser:
                 f.write(f"! Extracted from {os.path.basename(self.INPUT_FILE) if hasattr(self, 'INPUT_FILE') else 'live device'}\n")
                 if config_date:
                     f.write(f"! Last config change: {config_date.replace('_', ' ')}\n")
+                if self.redactions:
+                    f.write("! Secrets were removed: replace each <REMOVED> with the real value\n"
+                            "! before pasting any line that has one.\n")
                 f.write("!\n")
                 # The VRF's lines exactly as the router has them, in the
                 # router's order, which is also an order IOS accepts.

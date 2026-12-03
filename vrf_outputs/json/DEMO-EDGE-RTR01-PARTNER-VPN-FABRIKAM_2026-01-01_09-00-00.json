@@ -102,7 +102,7 @@
         "crypto ikev2 keyring FABRIKAM-KEYRING",
         " peer FABRIKAM-PEER",
         "  address 198.51.100.6",
-        "  pre-shared-key DEMO-PSK-FABRIKAM-0001-CHANGE-ME",
+        "  pre-shared-key <REMOVED>",
         " !"
       ]
     ],

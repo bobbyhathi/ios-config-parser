@@ -38,6 +38,8 @@ class RouterConfigParserUI:
         self.selected_vrf = tk.StringVar()
         self.selected_device = tk.StringVar()
         self.debug_mode = tk.BooleanVar(value=False)
+        # On by default: outputs then never carry keys, passwords or hashes.
+        self.remove_secrets = tk.BooleanVar(value=True)
         #self.connection_manager = DeviceConnectionManager(gui_callback=self.log_message)
 
         # Parse instance
@@ -50,10 +52,30 @@ class RouterConfigParserUI:
 
         # Add debug mode trace
         self.debug_mode.trace_add('write', self._on_debug_mode_changed)
+        self.remove_secrets.trace_add('write', self._on_remove_secrets_changed)
 
     def _on_debug_mode_changed(self, *args):
         """Update debug mode when checkbox changes"""
         self.update_debug_mode()
+
+    def _on_remove_secrets_changed(self, *args):
+        if self.parser:
+            self.parser.redact = self.remove_secrets.get()
+        if self.remove_secrets.get():
+            self.log_message("Secrets will be removed from outputs. Reload the config to apply.")
+        else:
+            self.log_message("Secrets will be KEPT in outputs (keys, passwords, hashes). "
+                             "Reload the config to apply, and keep the files private.")
+
+    def _show_error(self, title, text):
+        """Log an error and show it, from any thread: Tk may only be used from its own."""
+        self.log_message(f"{title}: {text}")
+        self.root.after(0, lambda: messagebox.showerror(title, text))
+
+    def _parse_failure(self, what):
+        """The message for a failed parse, with the reason the parser kept."""
+        reason = getattr(self.parser, 'last_error', None) if self.parser else None
+        return f"{what}:\n{reason}" if reason else f"{what}. See the Log tab for details."
 
     def update_debug_mode(self):
         """Update debug mode for the parser"""
@@ -131,6 +153,7 @@ class RouterConfigParserUI:
         self.vrf_combo.grid(row=0, column=0, sticky=tk.EW) #, padx=5
         ttk.Button(vrf_frame, text="Cisco IOS Preview", command=self.preview_vrf).grid(row=0, column=2, padx=5)
         ttk.Checkbutton(vrf_frame, text="Debug Mode", variable=self.debug_mode).grid(row=0, column=5, padx=10)
+        ttk.Checkbutton(vrf_frame, text="Remove secrets", variable=self.remove_secrets).grid(row=0, column=6, padx=10)
     
     #    # Row 2: Input source selection
     #    input_frame = ttk.LabelFrame(main_frame, text="Configuration Source", padding=10)
@@ -291,12 +314,14 @@ class RouterConfigParserUI:
                 config_file=self.config_file.get(),
                 output_dir=self.output_dir.get(),
                 gui_callback=self.log_message,
-                debug_mode=self.debug_mode.get()
+                debug_mode=self.debug_mode.get(),
+                redact=self.remove_secrets.get(),
             )
         else:
             # Update existing parser's debug mode
             self.parser.debug_mode = self.debug_mode.get()
             self.parser.config_parser.debug_mode = self.debug_mode.get()
+            self.parser.redact = self.remove_secrets.get()
 
 
     def test_device_connection(self):
@@ -319,8 +344,11 @@ class RouterConfigParserUI:
                     self.root.after(0, lambda: self.log_message(f"✗ Connection test failed: {message}"))
                     self.root.after(0, lambda: messagebox.showerror("Error", f"Connection test failed:\n{message}"))
             except Exception as e:
-                self.root.after(0, lambda: self.log_message(f"✗ Connection test error: {str(e)}"))
-                self.root.after(0, lambda: messagebox.showerror("Error", f"Connection test error:\n{str(e)}"))
+                # Python clears 'e' when the except block ends, before these
+                # callbacks run, so the text is taken now.
+                error = f"{type(e).__name__}: {e}"
+                self.root.after(0, lambda: self.log_message(f"✗ Connection test error: {error}"))
+                self.root.after(0, lambda: messagebox.showerror("Error", f"Connection test error:\n{error}"))
         
         Thread(target=test_connection_thread, daemon=True).start()    
 
@@ -712,7 +740,8 @@ class RouterConfigParserUI:
                 config_file=self.config_file.get(),
                 output_dir=self.output_dir.get(),
                 gui_callback=self.log_message,
-                debug_mode=self.debug_mode.get()
+                debug_mode=self.debug_mode.get(),
+                redact=self.remove_secrets.get(),
             )
             self.device_combo['values'] = list(self.parser.devices.keys())
             if self.parser.devices:
@@ -754,8 +783,10 @@ class RouterConfigParserUI:
                 self.generate_output_button.config(state="normal")
                 
                 self.log_message("Configuration loaded from file - refreshing status tabs")
+            else:
+                self._show_error("Error", self._parse_failure("Could not parse the config file"))
         except Exception as e:
-            self.log_message(f"Failed to load config file: {str(e)}")
+            self._show_error("Error", f"Could not load the config file:\n{type(e).__name__}: {e}")
 
 
     def connect_to_device(self):
@@ -813,10 +844,13 @@ class RouterConfigParserUI:
                     if hasattr(self, 'command_executor_tab') and hasattr(self.parser, 'current_connection'):
                         self.command_executor_tab.set_connection(self.parser.current_connection)
 
+                else:
+                    self._show_error("Error", self._parse_failure("Could not parse the device's config"))
             else:
-                self.log_message("Failed to fetch configuration from device")
+                self._show_error("Error", "Could not fetch the configuration from the device. "
+                                          "See the Log tab for each attempt.")
         except Exception as e:
-            self.log_message(f"Connection failed: {str(e)}")
+            self._show_error("Error", f"Connection failed:\n{type(e).__name__}: {e}")
 
 
     def start_parsing(self, selected_only=False):
@@ -861,7 +895,7 @@ class RouterConfigParserUI:
                 else: # All VRFs output
                     messagebox.showinfo("Success", "Parsing completed successfully. All VRF outputs saved to files.")
             else:
-                messagebox.showerror("Error", "Parsing failed.") # More generic error
+                self._show_error("Error", self._parse_failure("Parsing failed"))
         except Exception as e:
             self.log_message(f"Parsing failed: {str(e)}")
             messagebox.showerror("Error", f"Parsing failed: {str(e)}") # Show error to user
@@ -1291,8 +1325,7 @@ class RouterConfigParserUI:
             self.log_message(f"Parse result: {success}")
             
             if not success:
-                self.log_message("ERROR: Failed to parse configuration")
-                messagebox.showerror("Error", "Failed to parse configuration")
+                messagebox.showerror("Error", self._parse_failure("Failed to parse configuration"))
                 return
             
             self.log_message("Generating rollback script...")
