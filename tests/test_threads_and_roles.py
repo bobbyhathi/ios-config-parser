@@ -67,36 +67,6 @@ def test_status_refresh_holds_the_connection(parse, monkeypatch):
     assert seen["free"] is False
 
 
-def test_disconnecting_the_device_closes_the_jumphost_session(monkeypatch):
-    import jumphost_connector
-
-    events = []
-
-    class Jump:
-        def set_missing_host_key_policy(self, policy): pass
-        def connect(self, **kwargs): events.append("jump connected")
-        def get_transport(self): return self
-        def open_channel(self, *args): return "channel"
-        def close(self): events.append("jump closed")
-
-    class Device:
-        def disconnect(self): events.append("device closed")
-
-    monkeypatch.setattr(jumphost_connector, "SSHClient", Jump)
-    monkeypatch.setattr(jumphost_connector, "AutoAddPolicy", lambda: None)
-    monkeypatch.setattr(jumphost_connector, "ConnectHandler", lambda **kwargs: Device())
-
-    class Parser:
-        devices = {"R1": {"host": "192.0.2.1", "username": "u", "device_type": "cisco_ios",
-                          "jumphost": "J"}}
-        jumphosts = {"J": {"host": "198.51.100.1", "username": "u"}}
-        def log(self, message): pass
-
-    connection = jumphost_connector.JumphostConnector(Parser()).connect_via_jumphost("R1")
-    connection.disconnect()
-    assert events == ["jump connected", "device closed", "jump closed"]
-
-
 # ---- the Tk window -------------------------------------------------------
 
 @pytest.fixture

@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
 
 # The parsing engine imports the SSH modules but the tests never connect.
 # Stand them in only where netmiko/paramiko are not installed.

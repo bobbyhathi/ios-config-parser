@@ -1,5 +1,7 @@
 # Real device/jumphost credentials -- never commit
 devices.json
+# SSH host keys the app records on first connection (see host_keys.py)
+known_hosts
 
 # Python
 __pycache__/
