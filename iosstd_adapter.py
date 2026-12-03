@@ -91,11 +91,12 @@ def _file_block(data, block):
 def populate(config_parser, config_lines):
     """Fill config_parser.vrfs, .route_maps and .prefix_lists from iosstd.
 
-    Returns ``(slices, shared)``: the iosstd VrfSlice for each VRF, by name,
-    and the objects more than one VRF uses.
+    Returns ``(slices, shared, global_config)``: the iosstd VrfSlice for each
+    VRF, by name, the objects more than one VRF uses, and the configuration
+    no VRF claims.
     """
     text = config_text(config_lines)
-    slices, shared, _ = slice_by_vrf(text)
+    slices, shared, global_config = slice_by_vrf(text)
 
     # Every route-map and prefix-list on the box, by name: the UI and the
     # JSON export look their contents up here.
@@ -120,4 +121,4 @@ def populate(config_parser, config_lines):
         data['route_maps'].update(piece.referenced.get("Route Map", set()))
         by_name[piece.vrf_name] = piece
 
-    return by_name, shared
+    return by_name, shared, global_config

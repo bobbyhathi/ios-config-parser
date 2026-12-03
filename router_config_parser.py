@@ -5,11 +5,11 @@ headlessly (no tkinter) -- see main.py / ui.py for the GUI front-end.
 """
 import json
 import os
-import re
 import time
 from datetime import datetime
 
 import iosstd_adapter
+import rollback
 from config_parser import ConfigParser
 from vrf_manager import VRFManager
 from vpn_monitor import VPNMonitor
@@ -29,6 +29,7 @@ class RouterConfigParser:
         self.last_bgp_status = None
         self.slices = {}          # VRF name -> iosstd VrfSlice, from the last parse
         self.shared_objects = []  # objects more than one VRF uses
+        self.global_config = ""   # the lines no VRF claims
         
         # Initialize component classes
         self.config_parser = ConfigParser(gui_callback, debug_mode)
@@ -266,7 +267,7 @@ class RouterConfigParser:
     
             # Which lines belong to each VRF is decided by iosstd (see
             # iosstd_adapter.py); this sorts them into self.config_parser.vrfs.
-            self.slices, self.shared_objects = iosstd_adapter.populate(
+            self.slices, self.shared_objects, self.global_config = iosstd_adapter.populate(
                 self.config_parser, config_lines)
             for vrf in self.slices:
                 self.log(f"Found VRF: {vrf}")
@@ -408,210 +409,13 @@ class RouterConfigParser:
             return None
         return self.slices[vrf_name].config.splitlines()
 
-    def _is_profile_used_by_other_vrfs(self, profile_name, current_vrf):
-        """Check if a crypto profile is used by other VRFs"""
-        for vrf, data in self.config_parser.vrfs.items():
-            if vrf != current_vrf:
-                # Check IPSec profiles
-                for profile in data.get('ipsec', {}).get('profile', []):
-                    try:
-                        parts = profile[0].strip().split()
-                        if len(parts) >= 4 and parts[3] == profile_name:
-                            return True
-                    except (IndexError, AttributeError) as e:
-                        self.log(f"[WARNING] Error parsing IPSec profile in VRF {vrf}: {e}", debug_level=True)
-                        continue
-                
-                # Also check IKEv2 profiles
-                for profile in data.get('ikev2', {}).get('profile', []):
-                    try:
-                        parts = profile[0].strip().split()
-                        if len(parts) >= 4 and parts[3] == profile_name:
-                            return True
-                    except (IndexError, AttributeError) as e:
-                        self.log(f"[WARNING] Error parsing IKEv2 profile in VRF {vrf}: {e}", debug_level=True)
-                        continue
-        return False
-
-    def _is_transform_set_used_elsewhere(self, ts_name, current_vrf):
-        """Check if transform set is used by other profiles"""
-        for vrf, data in self.config_parser.vrfs.items():
-            if vrf != current_vrf:
-                for ts in data.get('ipsec', {}).get('transform_set', []):
-                    try:
-                        parts = ts[0].strip().split()
-                        if len(parts) >= 4 and parts[3] == ts_name:
-                            return True
-                    except (IndexError, AttributeError) as e:
-                        self.log(f"[WARNING] Error parsing transform-set in VRF {vrf}: {e}", debug_level=True)
-                        continue
-        return False
-
-    def _is_route_map_used_elsewhere(self, rm_name, current_vrf):
-        """Check if route-map is used by other VRFs"""
-        for vrf, data in self.config_parser.vrfs.items():
-            if vrf != current_vrf and rm_name in data['route_maps']:
-                return True
-        return False
-
-    def _is_prefix_list_used_elsewhere(self, pf_name, current_vrf):
-        """Check if prefix-list is used by other VRFs"""
-        for vrf, data in self.config_parser.vrfs.items():
-            if vrf != current_vrf and pf_name in data['prefix_lists']:
-                return True
-        return False
-
-    def _is_acl_used_elsewhere(self, acl_name, current_vrf):
-        """Check if ACL is used by other VRFs (not in global configuration)"""
-        # Check other VRFs
-        for vrf, data in self.config_parser.vrfs.items():
-            if vrf != current_vrf:
-                # Check standard ACLs
-                if acl_name in data['acls']:
-                    return True
-                # Check extended ACLs
-                if acl_name in data['ext_acls']:
-                    return True
-                # Check if ACL is referenced in NAT configuration
-                for nat_line in data.get('nat_inside_dynamic', []):
-                    if f'list {acl_name}' in nat_line:
-                        return True
-        
-        return False
-
     def generate_rollback_script(self, vrf_name):
-        """Generate optimized rollback script focusing on ACLs and NAT pools"""
-        self.log(f"[ROLLBACK] generate_rollback_script called for VRF: '{vrf_name}'")
-        self.log(f"[ROLLBACK] Available VRFs: {list(self.config_parser.vrfs.keys())}")
-        
-        if vrf_name not in self.config_parser.vrfs:
-            self.log(f"[ROLLBACK] ERROR: VRF '{vrf_name}' not found in parsed VRFs!")
-            self.log(f"[ROLLBACK] VRF keys type: {type(list(self.config_parser.vrfs.keys())[0]) if self.config_parser.vrfs else 'N/A'}")
-            self.log(f"[ROLLBACK] Input VRF type: {type(vrf_name)}")
+        """Return the script that removes a VRF and what only it uses (see rollback.py)."""
+        if vrf_name not in self.slices:
+            self.log(f"Rollback: VRF '{vrf_name}' not found in the parsed configuration")
             return None
-        
-        self.log(f"[ROLLBACK] VRF '{vrf_name}' found, generating script...")
-        rollback_commands = []
-        data = self.config_parser.vrfs[vrf_name]
-
-        # Debug: Log initial VRF data
-        self.log(f"\n[DEBUG] Starting rollback for VRF {vrf_name}")
-        self.log(f"[DEBUG] VRF has {len(data['ext_acls'])} extended ACLs: {list(data['ext_acls'].keys())}")
-        
-        # Add header
-        rollback_commands.append(f"! Rollback script for VRF {vrf_name}")
-        rollback_commands.append(f"! Generated at {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        rollback_commands.append("!")
-        
-        # 1. First remove tunnel interfaces
-        for interface_block in data['interfaces']:
-            interface_line = interface_block[0].strip()
-            if_name = interface_line.split()[1]
-            if 'Tunnel' in interface_line:
-                rollback_commands.append(f"interface {if_name}")
-                rollback_commands.append(" shutdown")
-                rollback_commands.append(" exit")
-                rollback_commands.append(f"no interface {if_name}")
-        
-        # 2. Remove NAT inside configurations that reference ACLs
-        acl_references = set()
-        pool_references = set()
-
-        self.log(f"[DEBUG] Processing {len(data['nat_inside_dynamic'])} NAT rules")
-
-        for nat_line in data['nat_inside_dynamic']:
-
-            self.log(f"[DEBUG] Processing NAT line: {nat_line.strip()}")
-            # Extract ACL and pool names from NAT configuration
-            acl_match = re.search(r'ip nat inside source list (\S+)', nat_line)        
-            if acl_match:
-                acl_name = acl_match.group(1)
-                acl_references.add(acl_name)
-                self.log(f"[DEBUG] Found ACL reference in NAT: {acl_name}")
-
-            pool_match = re.search(r'pool (\S+)', nat_line)
-            if pool_match:
-                pool_name = pool_match.group(1)
-                pool_references.add(pool_name)
-                self.log(f"[DEBUG] Found pool reference in NAT: {pool_name}")
-            
-            # Add NAT removal command
-            rollback_commands.append(f"no {nat_line.strip()}")
-
-           # # Add NAT removal command
-           # nat_cmd = re.sub(r'^ip nat ', '', nat_line.strip())
-           # rollback_commands.append(f"no ip nat {nat_cmd}")
-        
-        # 3. Remove NAT pools referenced in dynamic NAT
-        for pool_name in pool_references:
-            rollback_commands.append(f"no ip nat pool {pool_name}")
-        
-        # 4. Remove extended ACLs referenced in NAT configurations
-        for acl_name in acl_references:
-            if not self._is_acl_used_elsewhere(acl_name, vrf_name):
-                rollback_commands.append(f"no ip access-list extended {acl_name}")
-        
-        # 5. Remove VRF definition (this will clean up remaining VRF-specific configs)
-        rollback_commands.append(f"no vrf definition {vrf_name}")
-        rollback_commands.append("!")
-        
-        # 6. Remove crypto components in dependency order
-        rollback_commands.append("!")
-        rollback_commands.append("! Removing crypto configurations")
-        
-        # IPSec profiles - only if not used by other VRFs
-        for profile in data['ipsec']['profile']:
-            profile_name = profile[0].strip().split()[3]
-            if not self._is_profile_used_by_other_vrfs(profile_name, vrf_name):
-                rollback_commands.append(f"no crypto ipsec profile {profile_name}")
-                self.log(f"[DEBUG] Removing IPSec profile: {profile_name}", debug_level=True)
-            else:
-                rollback_commands.append(f"! Skipping {profile_name} - used by other VRFs")
-                self.log(f"[DEBUG] Skipping IPSec profile {profile_name} - shared with other VRFs", debug_level=True)
-        
-        # IKEv2 profiles - only if not used by other VRFs
-        for profile in data['ikev2']['profile']:
-            profile_name = profile[0].strip().split()[3]
-            if not self._is_profile_used_by_other_vrfs(profile_name, vrf_name):
-                rollback_commands.append(f"no crypto ikev2 profile {profile_name}")
-                self.log(f"[DEBUG] Removing IKEv2 profile: {profile_name}", debug_level=True)
-            else:
-                rollback_commands.append(f"! Skipping {profile_name} - used by other VRFs")
-                self.log(f"[DEBUG] Skipping IKEv2 profile {profile_name} - shared with other VRFs", debug_level=True)
-        
-        # IKEv2 keyrings
-        for keyring in data['ikev2']['keyring']:
-            keyring_name = keyring[0].strip().split()[3]
-            rollback_commands.append(f"no crypto ikev2 keyring {keyring_name}")
-            self.log(f"[DEBUG] Removing IKEv2 keyring: {keyring_name}", debug_level=True)
-
-        # Transform sets - only if not used elsewhere
-        for transform_set in data['ipsec']['transform_set']:
-            transform_name = transform_set[0].strip().split()[3]
-            if not self._is_transform_set_used_elsewhere(transform_name, vrf_name):
-                rollback_commands.append(f"no crypto ipsec transform-set {transform_name}")
-                self.log(f"[DEBUG] Removing transform-set: {transform_name}", debug_level=True)
-            else:
-                rollback_commands.append(f"! Skipping {transform_name} - used by other VRFs")
-                self.log(f"[DEBUG] Skipping transform-set {transform_name} - shared with other VRFs", debug_level=True)
-        
-        # 7. Remove route-maps and prefix-lists (check if used elsewhere)
-        for rm_name in data['route_maps']:
-            if not self._is_route_map_used_elsewhere(rm_name, vrf_name):
-                rollback_commands.append(f"no route-map {rm_name}")
-        
-        for pf_name in data['prefix_lists']:
-            if not self._is_prefix_list_used_elsewhere(pf_name, vrf_name):
-                rollback_commands.append(f"no ip prefix-list {pf_name}")
-        
-        # Add footer
-        rollback_commands.append("!")
-        rollback_commands.append("! Rollback script complete")
-        
-        return rollback_commands
-
-    
-    
+        return rollback.build_rollback(vrf_name, self.slices[vrf_name],
+                                       self.shared_objects, self.global_config)
 
 
     def parse_vpn_status(self, command, output):
