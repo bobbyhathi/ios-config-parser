@@ -15,11 +15,20 @@ router config, in a form that's actually reviewable and redeployable.
   structured per-VRF data: VRF definitions, interfaces, NAT rules, ACLs,
   BGP config, route-maps/prefix-lists, IP SLA/tracking, and IKEv2/IPsec
   crypto (keyrings, policies, profiles, transform-sets).
-- **Classifies** each VRF's site role (Primary/Secondary) from BGP
-  community tags set in its route-maps.
-- **Connects to live devices** over SSH (directly, or via a jumphost with
-  Paramiko port-forwarding + Netmiko) to pull running config and check
-  VPN/BGP status.
+- **Classifies** each VRF's site role from the BGP communities its
+  route-maps set: `<asn>:6300` is Primary, `<asn>:6200` Secondary. The
+  number must match exactly (`65000:63000` is neither).
+- **Connects to live devices** over SSH (directly, or through a jumphost
+  with Paramiko + Netmiko) to pull running config and check VPN/BGP status.
+  Every connection checks the far end's SSH host key (see
+  [SSH host keys](#ssh-host-keys)), and passwords can come from the system
+  keychain instead of `devices.json` (see
+  [Passwords in the keychain](#passwords-in-the-keychain)). Closing a device
+  connection also closes its jumphost session.
+- **Stays responsive.** Device commands, refreshes and the Multi-Device
+  analysis run in the background, so the window never freezes while a
+  device answers; only the Tk thread touches the window. Commands on one
+  device connection are sent one at a time, whichever tab sends them.
 - **Re-generates output** per VRF: a clean Cisco IOS config extract, a JSON
   export, and a rollback script that removes the VRF and everything only it
   uses. Anything another VRF or the global configuration still uses is kept
@@ -54,7 +63,9 @@ boundaries into focused modules:
 | `vrf_manager.py` | Site-role classification and VRF summaries |
 | `vpn_monitor.py` | Parses live `show crypto session` / `show crypto ipsec sa` output into VPN status + traffic-flow data |
 | `bgp_manager.py` | Parses live BGP status output per VRF |
-| `jumphost_connector.py` | SSH connectivity: direct, or via jumphost port-forwarding |
+| `jumphost_connector.py` | SSH connectivity: direct, or through a jumphost |
+| `host_keys.py` | SSH host-key checking for every connection (`accept-new` or `strict`) |
+| `credentials.py` | Passwords in the system keychain; `python credentials.py status/migrate/set/delete` |
 | `router_config_parser.py` | The non-GUI engine tying the above together (`RouterConfigParser`). Usable headlessly with no `tkinter` import at all. |
 | `command_executor_addon.py` | Ad-hoc command execution tab |
 | `multi_device_vrf_analysis_tab.py` | Multi-device VRF/VPN comparison tab |
@@ -224,7 +235,10 @@ ok, vrf_names = rcp.parse_configuration("path/to/running-config.txt")
 python -m pytest
 ```
 
-The tests use synthetic configs only, and need no device or SSH access.
+The tests use synthetic configs only, and need no device or network
+access. The SSH tests start a small jumphost and Cisco-like SSH server on
+127.0.0.1 (`tests/ssh_server.py`) and run the real connection code against
+them; the keychain tests use an in-memory keyring, never your own.
 
 ## Sample data
 

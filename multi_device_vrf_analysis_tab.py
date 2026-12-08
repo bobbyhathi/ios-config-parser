@@ -13,7 +13,6 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import json
 import csv
-from datetime import datetime
 from threading import Thread
 
 
@@ -616,52 +615,6 @@ class SimpleMultiDeviceAnalysis:
                        text=f"Total: {len(self.device_connections)} devices, {total_vrfs} VRFs")
         self.gui.log_message(f"=== Analysis complete: {total_vrfs} VRFs from {len(self.device_connections)} devices ===")
     
-    def is_tunnel_interface(self, iface_block):
-        """
-        Detects Tunnel interfaces inside parsed interface blocks.
-        Works for long form (Tunnel1234) and short form (Tu1234).
-        """
-        if not iface_block or not isinstance(iface_block, list):
-            return False
-    
-        first = iface_block[0].strip().lower()   # example: 'interface tunnel2340'
-    
-        if first.startswith("interface Tunnel"):
-            return True
-    
-        # Short form: Tu1234
-        if first.startswith("interface Tu"):
-            return True
-    
-        return False
-
-    def extract_tunnel_name(self, iface_block):
-        """
-        Extracts tunnel name from interface blocks.
-        Supports both 'TunnelXXXX' and 'TuXXXX'.
-        """
-        if not iface_block or not isinstance(iface_block, list):
-            return None
-    
-        first = iface_block[0].strip()     # 'interface Tunnel2340'
-        parts = first.split()
-    
-        if len(parts) < 2 or parts[0].lower() != "interface":
-            return None
-    
-        name = parts[1]
-    
-        # Normalize Tu1234 → Tunnel1234
-        if name.lower().startswith("tu") and name[2:].isdigit():
-            return f"Tunnel{name[2:]}"      # always return long form
-    
-        if name.lower().startswith("tunnel") and name[6:].isdigit():
-            return name
-    
-        return None
-
-
-
     def get_vpn_status_for_vrf(self, device_name, connection, vrf_data):
         """Get VPN status for tunnels in this VRF"""
         try:
@@ -773,56 +726,6 @@ class SimpleMultiDeviceAnalysis:
 
 
 
-#    def get_vpn_status_for_vrf(self, device_name, connection, vrf_data):
-#        """Get VPN status for tunnels in this VRF"""
-#        try:
-#            # Get tunnel interfaces for this VRF
-######test code
-#            interfaces = vrf_data.get('interfaces', [])
-#            tunnels = ( iface for iface in interfaces 
-#                        if isinstance(iface, list)
-#                        and iface
-#                        and iface[0].startswith(('interface Tunnel', 'Tu')) )
-######test code end
-#
-#            #tunnels = [iface for iface in vrf_data.get('interfaces', []) if 'Tunnel' in iface]
-#            
-#            if not tunnels:
-#                return 'No Tunnels'
-#            
-#            # Get VPN status
-#            vpn_output = connection.send_command("show crypto session brief", read_timeout=30)
-#            
-#            up_count = 0
-#            down_count = 0
-#            
-#            # Check status for each tunnel
-#            for tunnel in tunnels:
-#                # Extract tunnel number (e.g., "Tunnel100" -> "100")
-#                tunnel_num = ''.join(filter(str.isdigit, tunnel))
-#                
-#                # Look for this tunnel in VPN output
-#                for line in vpn_output.splitlines():
-#                    if tunnel_num in line:
-#                        if 'UP-ACTIVE' in line or 'UP-IDLE' in line:
-#                            up_count += 1
-#                        elif 'DOWN' in line:
-#                            down_count += 1
-#                        break
-#            
-#            # Return status summary
-#            if up_count > 0 and down_count == 0:
-#                return f'All UP ({up_count})'
-#            elif down_count > 0 and up_count == 0:
-#                return f'All DOWN ({down_count})'
-#            elif up_count > 0 and down_count > 0:
-#                return f'{up_count} UP, {down_count} DOWN'
-#            else:
-#                return 'Unknown'
-#                
-#        except Exception as e:
-#            return f'Error: {str(e)[:20]}'
-    
     def export_csv(self):
         """Export results to CSV"""
         filename = filedialog.asksaveasfilename(
