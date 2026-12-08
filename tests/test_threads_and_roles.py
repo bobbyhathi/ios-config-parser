@@ -81,7 +81,10 @@ def app(tmp_path, monkeypatch):
     import ui
     window = ui.RouterConfigParserUI(root)
     yield window
-    root.destroy()
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass                            # the test closed it already
 
 
 def _pump(app, until, timeout=5):
@@ -128,3 +131,20 @@ def test_multi_device_refresh_runs_in_the_background(app):
     _pump(app, lambda: tab._busy is None)
     rows = [tab.connected_tree.item(i)["values"] for i in tab.connected_tree.get_children()]
     assert rows == [["R1", "-", "-", 1, 1]]
+
+
+def test_closing_the_window_cancels_the_ui_timer(app):
+    """A timer left behind fires into a deleted callback after the window
+    closes ('invalid command name ..._drain_ui_queue' on the terminal)."""
+    app.root.update()
+    assert app.root.tk.call("after", "info")
+    app.root.destroy()
+    assert not app.root.tk.call("after", "info")
+
+
+def test_closing_the_window_from_a_queued_update(app):
+    """Settings > Change Settings run via on_ui closes the window mid-drain."""
+    app.root.update()
+    app._ui_queue.put((app.root.destroy, (), {}))
+    app._drain_ui_queue()
+    assert not app.root.tk.call("after", "info")

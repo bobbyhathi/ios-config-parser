@@ -50,7 +50,11 @@ class RouterConfigParserUI:
         # Tk may only be touched from its own thread. Background threads hand
         # widget updates to on_ui(), which queues them for this thread.
         self._ui_queue = queue.Queue()
-        self.root.after(50, self._drain_ui_queue)
+        self._closed = False
+        self._drain_after = self.root.after(50, self._drain_ui_queue)
+        # Closing the window deletes the drain callback but not its timer,
+        # which then fires into nothing ('invalid command name ..._drain_ui_queue').
+        self.root.bind("<Destroy>", self._on_root_destroyed, add="+")
         
         # Setup UI
         self.create_widgets()
@@ -90,7 +94,17 @@ class RouterConfigParserUI:
                 fn(*args, **kwargs)
             except Exception as e:
                 self.log_message(f"UI update failed: {type(e).__name__}: {e}")
-        self.root.after(50, self._drain_ui_queue)
+        if not self._closed:                  # an update above may have closed the window
+            self._drain_after = self.root.after(50, self._drain_ui_queue)
+
+    def _on_root_destroyed(self, event):
+        # Every child widget's <Destroy> reaches the root's binding too.
+        if event.widget is not self.root:
+            return
+        self._closed = True
+        if self._drain_after is not None:
+            self.root.after_cancel(self._drain_after)
+            self._drain_after = None
 
     def run_device_job(self, label, work, then=None):
         """Run work() in a background thread, holding the device connection.
