@@ -14,7 +14,8 @@ from iosstd import redact_secrets
 
 import iosstd_adapter
 import rollback
-from credentials import plaintext_warning
+from credentials import CredentialError, plaintext_warning
+from host_keys import HostKeyError
 from config_parser import ConfigParser
 from vrf_manager import VRFManager
 from vpn_monitor import VPNMonitor
@@ -44,6 +45,9 @@ class RouterConfigParser:
         # buttons and the Command Executor tab share it, from their own threads.
         self.connection_lock = threading.RLock()
         self.last_error = None    # why the last parse failed, for the UI to show
+        self.current_connection = None   # the open device session, if any
+        self.current_device = None       # which device it is to
+        self.last_connect_error = None   # why the last connect or fetch failed
         
         # Initialize component classes
         self.config_parser = ConfigParser(gui_callback, debug_mode)
@@ -94,100 +98,140 @@ class RouterConfigParser:
         """SSH to device via jumphost using Paramiko port forwarding"""
         return self.jumphost_connector.connect_via_jumphost(device_name)
 
-    def fetch_live_config(self, device_name):
-        """Get running config and status from live device with enhanced error handling"""
-        with self.connection_lock:
-            return self._fetch_live_config(device_name)
+    # ---- the device connection ---------------------------------------------
+    #
+    # One session at a time: connect() opens it (through the jumphost, with
+    # the host-key check), fetch_live_config() reads the config over it, and
+    # the status refreshes and the Command Executor reuse it until
+    # disconnect(). All of them hold connection_lock.
 
-    def _fetch_live_config(self, device_name):
-        max_retries = 2
-        retry_delay = 5  # seconds
-        
-        for attempt in range(max_retries):
+    CONNECT_ATTEMPTS = 2
+    RETRY_DELAY = 5  # seconds
+
+    def is_connected(self, device_name=None):
+        """Whether a session is open (to ``device_name``, if given)."""
+        if self.current_connection is None:
+            return False
+        return device_name is None or device_name == self.current_device
+
+    def connect(self, device_name):
+        """Open a session to the device, or keep the one already open to it.
+
+        Returns the connection, or None if every attempt failed; the reason
+        is in last_connect_error. A refused host key or a missing keychain
+        entry is not retried: trying again cannot change the answer.
+        """
+        with self.connection_lock:
+            return self._connect(device_name)
+
+    def _connect(self, device_name):
+        if self.is_connected(device_name) and self._alive(self.current_connection):
+            return self.current_connection
+        self._close()                       # another device, or a dead session
+        self.last_connect_error = None
+        for attempt in range(1, self.CONNECT_ATTEMPTS + 1):
             try:
-                self.log(f"Attempt {attempt + 1}/{max_retries} to connect to {device_name}")
-                
-                # Test connection first
-                if attempt == 0:  # Only test on first attempt
-                    success, message = self.jumphost_connector.test_connection(device_name)
-                    if not success:
-                        self.log(f"Connection test failed: {message}")
-                        if max_retries > 1:
-                            self.log(f"Will retry in {retry_delay} seconds...")
-                            time.sleep(retry_delay)
-                            continue
-                        else:
-                            raise ConnectionError(f"Connection test failed: {message}")
-                
+                self.log(f"Connecting to {device_name} (attempt {attempt}/{self.CONNECT_ATTEMPTS})...")
                 connection = self.connect_via_jumphost(device_name)
-                self.log(f"Connected to {device_name}, fetching config...")
-                self.current_connection = connection
-                
-                # Get running config first with command timeout
-                running_config = connection.send_command("show running-config", delay_factor=2, max_loops=3000)
-                
-                # Parse the config to identify VRFs first
-                self.parse_configuration(running_config.splitlines(), preview_only=True)
-                
-                # Now get VPN status with individual timeouts - ONLY VALID COMMANDS
-                vpn_status = {}
-                for cmd in self.vpn_monitor.VPN_STATUS_COMMANDS:
-                    try:
-                        self.log(f"Executing command: {cmd}")
-                        vpn_output = connection.send_command(cmd, delay_factor=2, max_loops=2000)
-                        # Store only parsed output, no raw
-                        parsed_output = self.vpn_monitor.parse_vpn_status(cmd, vpn_output)
-                        vpn_status[cmd] = parsed_output
-                    except Exception as e:
-                        self.log(f"Failed to execute {cmd}: {str(e)}")
-                        vpn_status[cmd] = f"Error: {str(e)}"
-                
-                # Store the VPN status
-                self.last_vpn_status = vpn_status
-        
-                # Get BGP status for all VRFs now that we know what they are
-                bgp_status = {}
-                for vrf in self.config_parser.vrfs.keys():
-                    try:
-                        cmd = f"show ip bgp vpnv4 vrf {vrf} summary"
-                        self.log(f"Executing BGP command for VRF {vrf}: {cmd}")
-                        bgp_output = connection.send_command(cmd, delay_factor=2, max_loops=2000)
-                        bgp_status[vrf] = self.bgp_manager.parse_bgp_status(bgp_output)
-                    except Exception as e:
-                        self.log(f"Failed to get BGP status for VRF {vrf}: {str(e)}")
-                        bgp_status[vrf] = f"Error: {str(e)}"
-        
-                #Connection not closed as now we might use the same connection to run commands!
-                #connection.disconnect()
-            
-                # Store the config and status
-                self.last_config = running_config.splitlines()
-                self.last_vpn_status = vpn_status
-                self.config_parser.last_vpn_status = vpn_status
-                self.last_bgp_status = bgp_status
-                
-                self.log(f"Successfully retrieved configuration from {device_name}")
-                return self.last_config
-                
+            except (HostKeyError, CredentialError) as e:
+                self.last_connect_error = str(e)
+                self.log(f"Could not connect to {device_name}: {e}")
+                return None
             except Exception as e:
-                self.log(f"Connection attempt {attempt + 1} failed: {str(e)}")
-                
-                # Clean up any lingering connections
-                try:
-                    if 'connection' in locals():
-                        connection.disconnect()
-                except:
-                    pass
-                
-                if attempt == max_retries - 1:  # Last attempt
-                    self.log(f"All connection attempts failed for {device_name}")
-                    return None
-                else:
-                    self.log(f"Retrying in {retry_delay} seconds...")
-                    time.sleep(retry_delay)
-        
+                self.last_connect_error = f"{type(e).__name__}: {e}"
+                self.log(f"Connection attempt {attempt} failed: {self.last_connect_error}")
+                if attempt < self.CONNECT_ATTEMPTS:
+                    self.log(f"Retrying in {self.RETRY_DELAY} seconds...")
+                    time.sleep(self.RETRY_DELAY)
+                continue
+            self.current_connection = connection
+            self.current_device = device_name
+            self.log(f"Connected to {device_name}")
+            return connection
+        self.log(f"All connection attempts failed for {device_name}")
         return None
-    
+
+    @staticmethod
+    def _alive(connection):
+        check = getattr(connection, "is_alive", None)
+        try:
+            return check() if check else True
+        except Exception:
+            return False
+
+    def disconnect(self):
+        """Close the session, if one is open."""
+        with self.connection_lock:
+            self._close()
+
+    def _close(self):
+        connection, device = self.current_connection, self.current_device
+        self.current_connection = self.current_device = None
+        if connection is not None:
+            try:
+                connection.disconnect()
+                self.log(f"Disconnected from {device}")
+            except Exception as e:
+                self.log(f"Error while disconnecting from {device}: {e}")
+
+    def fetch_live_config(self, device_name):
+        """The device's running config and VPN/BGP status, over the open
+        session (connecting first if there is none). None if it failed."""
+        with self.connection_lock:
+            for attempt in (1, 2):
+                reused = self.is_connected(device_name)
+                connection = self._connect(device_name)
+                if connection is None:
+                    return None
+                try:
+                    return self._read_device(device_name, connection)
+                except Exception as e:
+                    self.last_connect_error = f"{type(e).__name__}: {e}"
+                    self.log(f"Reading the config from {device_name} failed: {self.last_connect_error}")
+                    self._close()
+                    # A session left open since the last fetch may have timed
+                    # out: try once more on a fresh one. A new one failing is final.
+                    if not (reused and attempt == 1):
+                        return None
+                    self.log("Reconnecting and trying again...")
+            return None
+
+    def _read_device(self, device_name, connection):
+        self.log(f"Fetching the configuration from {device_name}...")
+        running_config = connection.send_command("show running-config", delay_factor=2, max_loops=3000)
+
+        # Parse the config to identify VRFs first
+        self.parse_configuration(running_config.splitlines(), preview_only=True)
+
+        vpn_status = {}
+        for cmd in self.vpn_monitor.VPN_STATUS_COMMANDS:
+            try:
+                self.log(f"Executing command: {cmd}")
+                vpn_output = connection.send_command(cmd, delay_factor=2, max_loops=2000)
+                vpn_status[cmd] = self.vpn_monitor.parse_vpn_status(cmd, vpn_output)
+            except Exception as e:
+                self.log(f"Failed to execute {cmd}: {str(e)}")
+                vpn_status[cmd] = f"Error: {str(e)}"
+
+        # BGP status for every VRF, now that we know what they are
+        bgp_status = {}
+        for vrf in self.config_parser.vrfs.keys():
+            try:
+                cmd = f"show ip bgp vpnv4 vrf {vrf} summary"
+                self.log(f"Executing BGP command for VRF {vrf}: {cmd}")
+                bgp_output = connection.send_command(cmd, delay_factor=2, max_loops=2000)
+                bgp_status[vrf] = self.bgp_manager.parse_bgp_status(bgp_output)
+            except Exception as e:
+                self.log(f"Failed to get BGP status for VRF {vrf}: {str(e)}")
+                bgp_status[vrf] = f"Error: {str(e)}"
+
+        self.last_config = running_config.splitlines()
+        self.last_vpn_status = vpn_status
+        self.config_parser.last_vpn_status = vpn_status
+        self.last_bgp_status = bgp_status
+        self.log(f"Successfully retrieved configuration from {device_name}")
+        return self.last_config
+
     def refresh_status_data(self):
         """Refresh VPN and BGP status from existing connection without full reconnect"""
         with self.connection_lock:
@@ -207,7 +251,8 @@ class RouterConfigParser:
                 self.log("Connection is alive")
             except Exception as e:
                 self.log(f"Connection appears to be closed: {str(e)}")
-                self.log("ERROR: Socket is closed. Please reconnect using 'Get Config' button.")
+                self.log("ERROR: Socket is closed. Click Connect to open a new session.")
+                self._close()
                 return False
             
             self.log("Refreshing status data from connected device...")

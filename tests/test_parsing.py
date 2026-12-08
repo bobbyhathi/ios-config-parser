@@ -149,12 +149,14 @@ def test_summaries_and_troubleshooting_still_work(parse, sample_config):
     assert "show crypto ipsec sa peer 198.51.100.2" in commands
 
 
-def test_failed_connection_test_retries_instead_of_crashing(parse, monkeypatch):
+def test_a_failed_connection_retries_instead_of_crashing(parse, monkeypatch):
     parser = parse("vrf definition RED\n")
     parser.devices = {"R1": {"host": "192.0.2.1"}}
-    parser.jumphost_connector.test_connection = lambda name: (False, "unreachable")
-    monkeypatch.setattr("router_config_parser.time.sleep", lambda seconds: None)
+    pauses = []
+    monkeypatch.setattr("router_config_parser.time.sleep", pauses.append)
     def refuse(name):
         raise ConnectionError("refused")
     parser.connect_via_jumphost = refuse
     assert parser.fetch_live_config("R1") is None
+    assert pauses == [parser.RETRY_DELAY]          # one pause, between the two attempts
+    assert "refused" in parser.last_connect_error
