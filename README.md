@@ -23,8 +23,9 @@ router config, in a form that's actually reviewable and redeployable.
   Every connection checks the far end's SSH host key (see
   [SSH host keys](#ssh-host-keys)), and passwords can come from the system
   keychain instead of `devices.json` (see
-  [Passwords in the keychain](#passwords-in-the-keychain)). Closing a device
-  connection also closes its jumphost session.
+  [Passwords in the keychain](#passwords-in-the-keychain)). **Connect**
+  opens one session and keeps it for **Get Config**, the status refreshes
+  and the Command Executor; closing it also closes its jumphost session.
 - **Stays responsive.** Device commands, refreshes and the Multi-Device
   analysis run in the background, so the window never freezes while a
   device answers; only the Tk thread touches the window. Commands on one
@@ -70,7 +71,7 @@ boundaries into focused modules:
 | `command_executor_addon.py` | Ad-hoc command execution tab |
 | `multi_device_vrf_analysis_tab.py` | Multi-device VRF/VPN comparison tab |
 | `tab_registry.py` / `settings.py` | The modular tab system (see below) |
-| `settings_window.py` | The pre-flight Settings window (tabs + config source) |
+| `settings_window.py` | The pre-flight Settings window (device inventory + tabs) |
 | `ui.py` | The Tkinter front-end (`RouterConfigParserUI`) |
 | `main.py` | Entry point -- runs Settings, then the main window (see below) |
 
@@ -105,9 +106,8 @@ live-device-oriented functionality that not every user wants open:
 - Multi-Device Analysis
 
 Running `main.py` opens a **Settings window** first, where you choose which
-of these to show and where the initial data comes from -- a `devices.json`
-inventory (live devices) or a static config file. Clicking **Launch**
-writes that choice to `settings.json` (local to your machine and not tracked
+of these to show and which `devices.json` inventory lists your routers and
+jumphosts. Clicking **Launch** writes that choice to `settings.json` (local to your machine and not tracked
 by git, since it can name real config backups; until the first Launch the
 app starts from [`settings.json.example`](settings.json.example)) and opens the main
 window already built with exactly those tabs -- there's no "restart to see
@@ -211,14 +211,27 @@ recorded under its own address. Before this, the app accepted any key.
 python3 main.py
 ```
 
-This opens the **Settings window**: pick Live Device or Config File (with
-Browse), and which optional tabs you want, then click **Launch**. The main
-window opens pre-configured -- either pick a device from the dropdown and
-click **Get Config**, or use **Browse**/**Reload** in the main window's
-Config File row to load a different file without restarting. From there,
-use **Cisco IOS Preview**, **Generate Output**, or any enabled optional
-tab. **Settings > Change Settings... (restart)** takes you back to the
-Settings window at any time.
+This opens the **Settings window**: pick the device inventory
+(`devices.json`) and which optional tabs you want, then click **Launch**.
+
+The main window's **Source** panel is where you choose what to read, and it
+opens on the source you used last time:
+
+- **Live device**: pick a device, then
+  - **Connect** opens an SSH session (through its jumphost, with the
+    host-key check) without fetching anything, so the Command Executor and
+    the Refresh buttons can use it straight away. While connected the
+    button reads **Disconnect**.
+  - **Get Config** fetches the running config and VPN/BGP status over that
+    session, connecting first if needed.
+- **Config file**: **Browse...** loads the file as soon as you choose it
+  (so does switching to a file already chosen, or pressing Enter in the
+  box); **Reload** reads it again after it changes on disk.
+
+The status line under the panels says which device is connected and where
+the VRF list came from. From there, use **Cisco IOS Preview**, **Generate
+Output**, or any enabled optional tab. **⚙ Settings...** (or **Settings >
+Change Settings...**) takes you back to the Settings window.
 
 ### Headless use
 

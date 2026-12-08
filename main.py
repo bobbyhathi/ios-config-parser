@@ -1,12 +1,12 @@
 """
 Entry point for the Router Configuration Parser GUI.
 
-Shows the Settings window first (settings_window.py) -- choose which
-optional tabs to show and the initial configuration source (devices.json
-for live devices, or a static config file). Clicking Launch there opens
-the main app window (ui.py) already configured with that choice, so no
-restart-and-lose-your-place is needed for a tab change: the main window
-is only built *after* Settings closes.
+Shows the Settings window first (settings_window.py) -- choose the device
+inventory (devices.json) and which optional tabs to show. Clicking Launch
+there opens the main app window (ui.py), which opens on the source used
+last time: a live device, or a saved config file (loaded straight away).
+The main window is only built *after* Settings closes, so a tab change
+needs no restart.
 
 Settings > Change Settings... in the main window's menu bar comes back
 here (via app.wants_settings) to reconfigure and relaunch. Each phase runs
@@ -37,13 +37,12 @@ def _run_main(settings):
     root = tk.Tk()
     app = RouterConfigParserUI(root)
 
-    app.input_source.set(settings.get("input_source", "device"))
+    # The inventory first: loading it replaces the parser.
     app.config_file.set(settings.get("config_file", "devices.json"))
-    if settings.get("input_source") == "file" and settings.get("input_file"):
-        app.input_file.set(settings["input_file"])
-    # config_file may differ from what __init__ already loaded -- reload
-    # against the path actually chosen in Settings.
     app.load_device_config()
+    # Then the source used last time; switching to "file" loads that file.
+    app.input_file.set(settings.get("input_file", ""))
+    app.input_source.set(settings.get("input_source", "device"))
 
     root.mainloop()
     return app.wants_settings

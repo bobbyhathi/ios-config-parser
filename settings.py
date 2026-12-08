@@ -1,10 +1,14 @@
 """
 Loads and saves user-configurable app settings from settings.json in the
-project root: which optional Notebook tabs are enabled, and the initial
-configuration source chosen in the Settings window (settings_window.py) --
-either a devices.json path (live devices) or a static config file. Falls
-back to sane defaults for anything missing, unreadable, or invalid, so a
-hand-edited or stale settings.json can never crash the app.
+project root:
+
+- enabled_tabs and config_file (the devices.json inventory), set in the
+  Settings window (settings_window.py);
+- input_source and input_file (live device or a saved config file), set in
+  the main window's Source panel and remembered for the next start.
+
+Falls back to sane defaults for anything missing, unreadable, or invalid,
+so a hand-edited or stale settings.json can never crash the app.
 """
 import json
 import os
@@ -55,3 +59,11 @@ def save_settings(settings, path=None):
     path = path or SETTINGS_FILE
     with open(path, "w") as f:
         json.dump(settings, f, indent=2)
+
+
+def update_settings(path=None, **changes):
+    """Save some settings, keeping the rest as they are."""
+    settings = load_settings(path)
+    settings.update(changes)
+    save_settings(settings, path)
+    return settings

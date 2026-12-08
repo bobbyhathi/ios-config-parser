@@ -78,6 +78,8 @@ def app(tmp_path, monkeypatch):
         pytest.skip("no display")
     root.withdraw()
     monkeypatch.chdir(tmp_path)        # no devices.json here: no real inventory is read
+    import settings
+    monkeypatch.setattr(settings, "SETTINGS_FILE", str(tmp_path / "settings.json"))
     import ui
     window = ui.RouterConfigParserUI(root)
     yield window
@@ -107,9 +109,8 @@ def test_log_from_a_thread_waits_for_the_tk_thread(app):
 def test_loading_a_file_in_the_background_fills_the_vrf_list(app, sample_config, tmp_path):
     path = tmp_path / "router.cfg"
     path.write_text(sample_config)
-    app.input_source.set("file")
     app.input_file.set(str(path))
-    app.connect_to_device()
+    app.input_source.set("file")       # switching to a chosen file loads it
     _pump(app, lambda: len(app.vrf_combo['values']) == 3)
     assert app.selected_vrf.get() == "Mgmt-intf"
 

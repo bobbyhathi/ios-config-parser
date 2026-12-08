@@ -134,7 +134,7 @@ class CommandExecutorTab:
 #        
 #        ttk.Label(status_row, text="Device:").pack(side=tk.LEFT, padx=(0, 5))
 #        self.status_label = ttk.Label(status_row, 
-#                                      text="Not connected - Select device and click 'Get Config'",
+#                                      text="Not connected - select a device and click Connect",
 #                                      foreground='red')
 #        self.status_label.pack(side=tk.LEFT)
 
@@ -171,7 +171,7 @@ class CommandExecutorTab:
         
         ttk.Label(status_row, text="Device:").pack(side=tk.LEFT, padx=(0, 5))
         self.status_label = ttk.Label(status_row, 
-                                      text="Not connected - Select device and click 'Get Config'",
+                                      text="Not connected - select a device and click Connect",
                                       foreground='red')
         self.status_label.pack(side=tk.LEFT)
         
@@ -352,12 +352,12 @@ class CommandExecutorTab:
             )
         elif device:
             self.status_label.config(
-                text=f"Device selected: {device} (Click 'Get Config' to connect)",
+                text=f"Device selected: {device} (click Connect)",
                 foreground='orange'
             )
         else:
             self.status_label.config(
-                text="Not connected - Select device and click 'Get Config'",
+                text="Not connected - select a device and click Connect",
                 foreground='red'
             )
     
@@ -384,12 +384,12 @@ class CommandExecutorTab:
             device = self.parser_ui.selected_device.get()
             if device:
                 self.append_output(
-                    f"Not connected to {device}. Click 'Get Config' button first to establish connection.\n", 
+                    f"Not connected to {device}. Click Connect in the Source panel first.\n", 
                     'error'
                 )
             else:
                 self.append_output(
-                    "No device selected. Please select a device from the dropdown and click 'Get Config'.\n", 
+                    "No device selected. Select a device in the Source panel and click Connect.\n", 
                     'error'
                 )
             return
@@ -514,31 +514,12 @@ class CommandExecutorTab:
             self.command_entry.delete(0, tk.END)
     
     def disconnect_device(self):
-        """Disconnect from the current device."""
+        """Close the session the whole window shares (same as the main Disconnect)."""
         if not self.current_connection:
             messagebox.showinfo("Info", "Not currently connected to any device")
             return
-        
-        response = messagebox.askyesno(
-            "Disconnect",
-            "Disconnect from device?\n\nYou'll need to click 'Get Config' again to reconnect."
-        )
-        
-        if response:
-            try:
-                self.current_connection.disconnect()
-                self.parser_ui.log_message("Disconnected from device")
-                self.append_output("\n[DISCONNECTED] Connection closed by user.\n", 'error')
-            except Exception as e:
-                self.parser_ui.log_message(f"Error during disconnect: {str(e)}")
-            finally:
-                self.current_connection = None
-                # Clear connection in parser too
-                if hasattr(self.parser_ui.parser, 'current_connection'):
-                    self.parser_ui.parser.current_connection = None
-                self.update_connection_status()
-                messagebox.showinfo("Disconnected", "Device disconnected successfully")
-    
+        self.parser_ui.disconnect_device()
+
     def update_vrf_list(self):
         """Update the VRF dropdown list from parser."""
         if not hasattr(self.parser_ui, 'parser') or not self.parser_ui.parser:
@@ -679,39 +660,3 @@ class CommandExecutorTab:
         except Exception as e:
             messagebox.showerror("Error", f"Failed to execute commands: {str(e)}")
             self.parser_ui.log_message(f"Error executing troubleshooting commands: {str(e)}")
-
-
-# ============================================================================
-# INTEGRATION INSTRUCTIONS FOR RouterConfigParserUI
-# ============================================================================
-"""
-To integrate this tab into your existing RouterConfigParserUI:
-
-1. ADD IMPORT at top of file (after line 20):
-   from command_executor_tab import CommandExecutorTab
-
-2. ADD to create_widgets() method, after line 2221 where other tabs are created:
-   # Create command executor tab
-   self.command_executor_tab = CommandExecutorTab(self.notebook, self)
-
-3. MODIFY your connect_to_device() method to share the connection.
-   Find the method around line 2700 and ADD after successful connection:
-   
-   # Share connection with command executor tab
-   if hasattr(self, 'command_executor_tab'):
-       self.command_executor_tab.set_connection(connection)
-       self.command_executor_tab.update_connection_status()
-
-4. SPECIFICALLY, in the connect_to_device() method, find where it says:
-   connection = self.parser.jumphost_connector.connect_via_jumphost(device)
-   
-   And AFTER that line, ADD:
-   # Share connection with command executor
-   if hasattr(self, 'command_executor_tab'):
-       self.command_executor_tab.set_connection(connection)
-
-That's it! The command executor will now:
-- Appear as a tab like VPN Status and BGP Status
-- Use the same connection established by "Get Config"
-- Update status automatically when device is selected/connected
-"""

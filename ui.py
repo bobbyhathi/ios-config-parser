@@ -16,7 +16,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 from router_config_parser import RouterConfigParser
-from settings import load_settings
+from settings import load_settings, update_settings
 from tab_registry import TAB_REGISTRY, TAB_ORDER
 
 
@@ -38,6 +38,9 @@ class RouterConfigParserUI:
         self.progress_value = tk.IntVar(value=0)
         self.selected_vrf = tk.StringVar()
         self.selected_device = tk.StringVar()
+        self._loaded = None          # (kind, name, time) of the config the VRF list came from
+        self._device_busy = False    # a connect, fetch or disconnect is running
+        self._shared_connection = None   # what the Command Executor tab was last given
         self.debug_mode = tk.BooleanVar(value=False)
         # On by default: outputs then never carry keys, passwords or hashes.
         self.remove_secrets = tk.BooleanVar(value=True)
@@ -134,7 +137,10 @@ class RouterConfigParserUI:
                 self.log_message(f"{label} refreshed from device")
             else:
                 self.log_message("Failed to refresh from device, showing cached data")
-        self.run_device_job(f"Refreshing {label}", work, then=redraw)
+        def then():
+            redraw()
+            self._connection_changed()
+        self.run_device_job(f"Refreshing {label}", work, then=then)
 
     def _show_error(self, title, text):
         """Log an error and show it, from any thread."""
@@ -176,10 +182,12 @@ class RouterConfigParserUI:
         self.root.destroy()
 
     def _current_device_name(self):
-        """Best name for the currently loaded config, used in log messages
-        and output filenames: the live device name, or the input file's
-        name with its extension stripped (previously this kept the
-        extension, producing filenames like "foo.txt-VRF_....txt")."""
+        """Name for the loaded config, used in log messages and output
+        filenames: the device it was fetched from, or the file's name
+        without its extension."""
+        if self._loaded:
+            kind, name, _ = self._loaded
+            return name if kind == "device" else os.path.splitext(os.path.basename(name))[0]
         if self.input_source.get() == "device":
             return self.selected_device.get()
         return os.path.splitext(os.path.basename(self.input_file.get()))[0]
@@ -194,25 +202,35 @@ class RouterConfigParserUI:
         main_frame2.pack(fill=tk.BOTH, expand=True)
 
 
-        # Row 0: Config file selection
-        #ttk.Label(main_frame, text="Devices Config File:").grid(row=0, column=0, sticky=tk.W)
-        config_frame = ttk.LabelFrame(main_frame, text="Devices Config File:", padding=10)
-        config_frame.grid(row=0, column=0, columnspan=6, sticky=tk.EW, pady=5)
-        ttk.Entry(config_frame, textvariable=self.config_file, width=30).pack(side=tk.LEFT, fill=tk.X, expand=False)
-        ttk.Button(config_frame, text="Browse", command=self.browse_config_file).pack(side=tk.LEFT, padx=5)
-        ttk.Button(config_frame, text="Reload", command=self.load_device_config).pack(side=tk.LEFT)
-        ttk.Button(config_frame, text="⚙ Change Settings...", command=self._change_settings).pack(side=tk.RIGHT, padx=5)
+        # Source: a live device or a saved config file.
+        source_frame = ttk.LabelFrame(main_frame, text="Source", padding=10)
+        source_frame.grid(row=0, column=0, columnspan=6, rowspan=4, sticky=tk.NSEW, pady=5)
+        source_frame.columnconfigure(1, weight=1)
 
+        ttk.Radiobutton(source_frame, text="Live device", variable=self.input_source,
+                        value="device").grid(row=0, column=0, sticky=tk.W, padx=(0, 8))
+        self.device_combo = ttk.Combobox(source_frame, textvariable=self.selected_device, width=34, state="readonly")
+        self.device_combo.grid(row=0, column=1, sticky=tk.EW)
+        self.device_combo.bind("<<ComboboxSelected>>", lambda e: self._connection_changed())
+        self.connect_button = ttk.Button(source_frame, text="Connect", width=11, command=self.toggle_connection)
+        self.connect_button.grid(row=0, column=2, padx=(6, 0))
+        self.get_config_button = ttk.Button(source_frame, text="Get Config", width=11, command=self.get_config)
+        self.get_config_button.grid(row=0, column=3, padx=(6, 0))
 
-        # Row 3: Device selection (only enabled when live device is selected)
-        device_frame = ttk.LabelFrame(main_frame, text="Device:", padding=10)
-        device_frame.grid(row=3, column=0, columnspan=6, sticky=tk.EW, pady=5)
-        self.device_combo = ttk.Combobox(device_frame, textvariable=self.selected_device, width=28, state="readonly")
-        self.device_combo.grid(row=4, column=0, sticky=tk.EW)#, padx=5
-        ttk.Button(device_frame, text="Get Config", command=self.connect_to_device).grid(row=4, column=1, padx=5)
-        ttk.Button(device_frame, text="Test Connection", command=self.test_device_connection).grid(row=4, column=2, padx=5)
-        ttk.Button(device_frame, text="Disconnect", command=self.disconnect_device).grid(row=4, column=3, padx=5)
+        ttk.Radiobutton(source_frame, text="Config file", variable=self.input_source,
+                        value="file").grid(row=1, column=0, sticky=tk.W, padx=(0, 8), pady=(8, 0))
+        self.file_entry = ttk.Entry(source_frame, textvariable=self.input_file, width=36, state=tk.DISABLED)
+        self.file_entry.grid(row=1, column=1, sticky=tk.EW, pady=(8, 0))
+        self.file_entry.bind("<Return>", lambda e: self.load_config_file())
+        self.browse_file_btn = ttk.Button(source_frame, text="Browse...", width=11,
+                                          command=self.browse_input_file, state=tk.DISABLED)
+        self.browse_file_btn.grid(row=1, column=2, padx=(6, 0), pady=(8, 0))
+        self.reload_file_btn = ttk.Button(source_frame, text="Reload", width=11,
+                                          command=self.load_config_file, state=tk.DISABLED)
+        self.reload_file_btn.grid(row=1, column=3, padx=(6, 0), pady=(8, 0))
 
+        ttk.Button(source_frame, text="⚙ Settings...", command=self._change_settings).grid(
+            row=0, column=4, rowspan=2, padx=(14, 0))
 
         # Row 7: VRF selection
         vrf_frame = ttk.LabelFrame(main_frame, text="VRF Selection:", padding=10)
@@ -224,42 +242,9 @@ class RouterConfigParserUI:
         ttk.Checkbutton(vrf_frame, text="Debug Mode", variable=self.debug_mode).grid(row=0, column=5, padx=10)
         ttk.Checkbutton(vrf_frame, text="Remove secrets", variable=self.remove_secrets).grid(row=0, column=6, padx=10)
     
-    #    # Row 2: Input source selection
-    #    input_frame = ttk.LabelFrame(main_frame, text="Configuration Source", padding=10)
-    #    input_frame.grid(row=2, column=0, columnspan=3, sticky=tk.EW, pady=5)
-
-    #    # Radio buttons for input source
-    #    ttk.Radiobutton(input_frame, text="Live Device", variable=self.input_source, 
-    #               value="device").grid(row=0, column=0, padx=5)
-    #    ttk.Radiobutton(input_frame, text="Config File", variable=self.input_source, 
-    #               value="file").grid(row=0, column=1, padx=5)
-    
-######## New 
-
-        # Row 2: Input source selection
-        input_frame = ttk.LabelFrame(main_frame, text="Configuration Source", padding=10)
-        input_frame.grid(row=0, column=10, columnspan=3, sticky=tk.EW, pady=5)
-        
-        # Radio buttons for input source
-        ttk.Radiobutton(input_frame, text="Live Device", variable=self.input_source, 
-                   value="device").grid(row=0, column=0, padx=5)
-        ttk.Radiobutton(input_frame, text="Config File", variable=self.input_source, 
-                   value="file").grid(row=0, column=1, padx=5)
-
-        # File input controls
-        self.file_entry = ttk.Entry(input_frame, textvariable=self.input_file, width=40, state=tk.DISABLED)
-        self.file_entry.grid(row=0, column=2, padx=5)
-        self.browse_file_btn = ttk.Button(input_frame, text="Browse", command=self.browse_input_file, state=tk.DISABLED)
-        self.browse_file_btn.grid(row=0, column=3)
-
-############    
-        
-
-
-        
         # Row 5: Output directory
         dir_frame =ttk.LabelFrame(main_frame, text="Output directory:",padding=10)
-        dir_frame.grid(row=3, column=10, columnspan=3, sticky=tk.EW)
+        dir_frame.grid(row=0, column=10, columnspan=3, sticky=tk.EW, padx=(10, 0), pady=5)
         ttk.Entry(dir_frame, textvariable=self.output_dir, width=40).pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Button(dir_frame, text="Browse", command=self.browse_output_dir).pack(side=tk.LEFT, padx=5)
         #ttk.Checkbutton(dir_frame, text="Debug Mode", variable=self.debug_mode).pack(side=tk.LEFT, padx=10)
@@ -267,7 +252,7 @@ class RouterConfigParserUI:
 
         # Row 8: File Output
         output_frame = ttk.LabelFrame(main_frame, text="File Output:", padding=10)
-        output_frame.grid(row=6, column=10, columnspan=3, sticky=tk.EW) #, pady=10)
+        output_frame.grid(row=6, column=10, columnspan=3, sticky=tk.EW, padx=(10, 0), pady=5)
         
         self.output_action = tk.StringVar()
         self.output_combo = ttk.Combobox(output_frame, textvariable=self.output_action, width=28, state="disabled",
@@ -295,12 +280,10 @@ class RouterConfigParserUI:
         status_row = ttk.Frame(main_frame)
         #status_row.pack(fill=tk.X, pady=(5, 0))
 
-        status_row.grid(row=12, column=0, columnspan=2, sticky=tk.EW, pady=5)
-        
-        ttk.Label(status_row, text="Device:").pack(side=tk.LEFT, padx=(0, 5))
-        self.status_label = ttk.Label(status_row, 
-                                      text="Not connected - Select device and click 'Get Config'",
-                                      foreground='red')
+        status_row.grid(row=12, column=0, columnspan=13, sticky=tk.EW, pady=5)
+
+        ttk.Label(status_row, text="Status:").pack(side=tk.LEFT, padx=(0, 5))
+        self.status_label = ttk.Label(status_row, text="")
         self.status_label.pack(side=tk.LEFT)
 
 ################################
@@ -338,9 +321,10 @@ class RouterConfigParserUI:
         main_frame2.columnconfigure(0, weight=1)
         main_frame2.rowconfigure(0, weight=1)
 
-        # Set up trace for input source changes -- this is what enables the
-        # file Browse controls when "Config File" is selected.
+        # Switching source enables its controls, remembers the choice, and
+        # loads the remembered file when switching to "Config file".
         self.input_source.trace_add('write', self.toggle_input_source)
+        self.toggle_input_source()
 
     def build_optional_tabs(self):
         """(Re)build the optional tabs listed in self.settings['enabled_tabs'].
@@ -357,24 +341,62 @@ class RouterConfigParserUI:
                 TAB_REGISTRY[tab_id]["build"](self)
 
     def update_connection_status(self):
-        """Update the connection status label."""
-        device = self.selected_device.get()
-        if device and hasattr(self, 'parser') and hasattr(self.parser, 'current_connection') and self.parser.current_connection:
-            self.status_label.config(
-                text=f"Connected to: {device}",
-                foreground='green'
-            )
-        elif device:
-            self.status_label.config(
-                text=f"Device selected: {device} (Click 'Get Config' to connect)",
-                foreground='orange'
-            )
+        """The status line: the open session, and where the VRF list came from."""
+        parser = self.parser
+        if parser and parser.is_connected():
+            jumphost = parser.devices.get(parser.current_device, {}).get("jumphost")
+            session = f"Connected to {parser.current_device}" + (f" via {jumphost}" if jumphost else "")
+            colour = "green"
         else:
-            self.status_label.config(
-                text="Not connected - Select device and click 'Get Config'",
-                foreground='red'
-            )
+            session, colour = "Not connected", ""
+        if self._loaded:
+            kind, name, when = self._loaded
+            shown = name if kind == "device" else os.path.basename(name)
+            config = f"config from {shown}, {'fetched' if kind == 'device' else 'loaded'} {when:%H:%M}"
+        else:
+            config = ("no config yet: click Get Config" if self.input_source.get() == "device"
+                      else "no config yet: choose a file")
+            colour = colour or "orange"
+        self.status_label.config(text=f"{session}  ·  {config}", foreground=colour)
 
+    def _update_source_buttons(self):
+        """Connect reads Disconnect while a session is open; nothing starts
+        while a connect, fetch or disconnect is running."""
+        live = self.input_source.get() == "device"
+        parser = self.parser
+        connected = bool(parser and parser.is_connected())
+        to_selected = bool(parser and parser.is_connected(self.selected_device.get()))
+        # Disconnect when connected to the selected device, or in file mode;
+        # Connect (switching sessions) when another device is selected.
+        disconnect = to_selected or (connected and not live)
+        busy = self._device_busy
+        self.connect_button.config(
+            text="Disconnect" if disconnect else "Connect",
+            state=tk.DISABLED if busy or not (live or connected) else tk.NORMAL)
+        self.get_config_button.config(state=tk.NORMAL if live and not busy else tk.DISABLED)
+        self.reload_file_btn.config(
+            state=tk.NORMAL if not live and self.input_file.get() else tk.DISABLED)
+
+    def _connection_changed(self):
+        """Bring the status line, the buttons and the Command Executor tab up to date."""
+        self.update_connection_status()
+        self._update_source_buttons()
+        connection = self.parser.current_connection if self.parser else None
+        if hasattr(self, 'command_executor_tab') and connection is not self._shared_connection:
+            if connection is not None:
+                self.command_executor_tab.set_connection(connection)
+            else:
+                self.command_executor_tab.current_connection = None
+                self.command_executor_tab.update_connection_status()
+                self.command_executor_tab.append_output("\n[DISCONNECTED] Session closed.\n", 'error')
+        self._shared_connection = connection
+
+    def _remember_source(self):
+        """Open with the same source next time."""
+        try:
+            update_settings(input_source=self.input_source.get(), input_file=self.input_file.get())
+        except OSError as e:
+            self.log_message(f"Could not save the source to settings.json: {e}")
 
     def _ensure_parser_exists(self):
         """Ensure parser exists with current debug mode settings"""
@@ -391,30 +413,6 @@ class RouterConfigParserUI:
             self.parser.debug_mode = self.debug_mode.get()
             self.parser.config_parser.debug_mode = self.debug_mode.get()
             self.parser.redact = self.remove_secrets.get()
-
-
-    def test_device_connection(self):
-        """Test device connection without retrieving full config"""
-        device = self.selected_device.get()
-        if not device:
-            messagebox.showerror("Error", "No device selected")
-            return
-        
-        self._ensure_parser_exists()
-        self.log_message(f"Testing connection to {device}...")
-    
-        def test_connection_thread():
-            try:
-                success, message = self.parser.jumphost_connector.test_connection(device)
-                if success:
-                    self.log_message(f"✓ Connection test successful: {message}")
-                    self.on_ui(messagebox.showinfo, "Success", f"Connection test successful:\n{message}")
-                else:
-                    self._show_error("Error", f"Connection test failed:\n{message}")
-            except Exception as e:
-                self._show_error("Error", f"Connection test error:\n{type(e).__name__}: {e}")
-        
-        Thread(target=test_connection_thread, daemon=True).start()    
 
 
 #################Create TABS for VPN, BGP, status, summary etc
@@ -764,15 +762,17 @@ class RouterConfigParserUI:
 
         
     def toggle_input_source(self, *args):
-        """Enable/disable file input controls based on selection"""
-        if self.input_source.get() == "file":
-            self.file_entry.config(state=tk.NORMAL)
-            self.browse_file_btn.config(state=tk.NORMAL)
-            self.device_combo.config(state=tk.DISABLED)
-        else:
-            self.file_entry.config(state=tk.DISABLED)
-            self.browse_file_btn.config(state=tk.DISABLED)
-            self.device_combo.config(state="readonly")
+        """Enable the chosen source's controls; a remembered file loads at once."""
+        live = self.input_source.get() == "device"
+        self.device_combo.config(state="readonly" if live else tk.DISABLED)
+        self.file_entry.config(state=tk.DISABLED if live else tk.NORMAL)
+        self.browse_file_btn.config(state=tk.DISABLED if live else tk.NORMAL)
+        self._connection_changed()
+        if args:                     # a real switch, not the initial set-up
+            self._remember_source()
+            path = self.input_file.get()
+            if not live and path and (self._loaded or ())[:2] != ("file", path):
+                self.load_config_file()
 
     def log_message(self, message):
         """Add message to log, from any thread."""
@@ -786,20 +786,16 @@ class RouterConfigParserUI:
         self.root.update_idletasks()
         
     def browse_input_file(self):
-        """Select input config file"""
-        file = filedialog.askopenfilename(title="Select Config File", 
-                                         filetypes=[("Text", "*.txt"), ("All Files", "*.*")])
+        """Choose a saved config file and load it straight away."""
+        file = filedialog.askopenfilename(title="Select Config File",
+                                          filetypes=[("Text", "*.txt"), ("All Files", "*.*")])
         if file:
             self.input_file.set(file)
+            if self.input_source.get() == "file":
+                self.load_config_file()
+            else:
+                self.input_source.set("file")    # the switch loads it
 
-    def browse_config_file(self):
-        """Select config file"""
-        file = filedialog.askopenfilename(title="Select Config File", filetypes=[("JSON", "*.json")])
-        if file:
-            self.config_file.set(file)
-            self.load_device_config()
-
-    
     def load_device_config(self):
         """Load devices from config file"""
         try:
@@ -831,31 +827,30 @@ class RouterConfigParserUI:
             success, vrf_list = self.parser.parse_configuration(
                 config_lines, preview_only=True, device_name=device_name)
             if success:
-                self.on_ui(self._config_loaded, config_lines, vrf_list, from_device=False)
+                self.on_ui(self._config_loaded, config_lines, vrf_list, from_device=False, name=path)
             else:
                 self._show_error("Error", self._parse_failure("Could not parse the config file"))
         except Exception as e:
             self._show_error("Error", f"Could not load the config file:\n{type(e).__name__}: {e}")
 
-    def _config_loaded(self, config_lines, vrf_list, from_device):
+    def _config_loaded(self, config_lines, vrf_list, from_device, name):
         """After a successful parse: fill the VRF list and refresh the enabled tabs."""
         self.vrf_combo['values'] = vrf_list
         if vrf_list:
             self.selected_vrf.set(vrf_list[0])
         self.log_message(f"Found {len(vrf_list)} VRFs")
         self.last_config = config_lines
+        self._loaded = ("device" if from_device else "file", name, datetime.now())
         self.output_combo.config(state="readonly")
         self.generate_output_button.config(state="normal")
+        self._connection_changed()
 
         # Only the tabs that are enabled/built (see settings.json).
         if from_device:
-            self.update_connection_status()
             if hasattr(self, 'vpn_tree'):
                 self.refresh_vpn_status()
             if hasattr(self, 'bgp_tree'):
                 self.refresh_bgp_status()
-            if hasattr(self, 'command_executor_tab') and getattr(self.parser, 'current_connection', None):
-                self.command_executor_tab.set_connection(self.parser.current_connection)
             self.log_message("Configuration fetched successfully - refreshing all status tabs")
         else:
             self.log_message("Configuration loaded from file - refreshing status tabs")
@@ -863,47 +858,87 @@ class RouterConfigParserUI:
             self.refresh_vpn_traffic_status()
 
 
-    def connect_to_device(self):
-        """Connect to selected device or load config file"""
+    def load_config_file(self):
+        """Read and parse the chosen config file in the background."""
+        path = self.input_file.get()
+        if not path:
+            messagebox.showerror("Error", "No config file selected")
+            return
         self.output_combo.config(state="disabled")
         self.generate_output_button.config(state="disabled")
-        if self.input_source.get() == "file":
-            if not self.input_file.get():
-                messagebox.showerror("Error", "No config file selected")
-                return
-            
-            self.log_message(f"Loading config from {self.input_file.get()}...")
-            # Tk variables are read here, on the Tk thread, and passed in.
-            self._ensure_parser_exists()
-            Thread(target=self._load_config_file,
-                   args=(self.input_file.get(), self._current_device_name()), daemon=True).start()
-        else:
-            device = self.selected_device.get()
-            if not device:
-                messagebox.showerror("Error", "No device selected")
-                return
-            
-            self.log_message(f"Connecting to {device}...")
-            self._ensure_parser_exists()
-            Thread(target=self._connect_and_parse, args=(device,), daemon=True).start()
+        self._update_source_buttons()
+        self._remember_source()
+        self.log_message(f"Loading config from {path}...")
+        # Tk variables are read here, on the Tk thread, and passed in.
+        self._ensure_parser_exists()
+        Thread(target=self._load_config_file,
+               args=(path, os.path.splitext(os.path.basename(path))[0]), daemon=True).start()
 
+    def toggle_connection(self):
+        """The Connect / Disconnect button."""
+        if self.parser and (self.parser.is_connected(self.selected_device.get())
+                            or (self.parser.is_connected() and self.input_source.get() == "file")):
+            self.disconnect_device()
+        else:
+            self.connect_device()
+
+    def _start_device_job(self, label, work):
+        """Run a connect, fetch or disconnect, with the buttons held until it ends."""
+        self._device_busy = True
+        self._update_source_buttons()
+
+        def done():
+            self._device_busy = False
+            self._connection_changed()
+        self.run_device_job(label, work, then=done)
+
+    def connect_device(self):
+        """Open a session to the selected device, without fetching anything."""
+        device = self.selected_device.get()
+        if not device:
+            messagebox.showerror("Error", "No device selected")
+            return
+        self._ensure_parser_exists()
+        self.log_message(f"Connecting to {device}...")
+
+        def work():
+            if self.parser.connect(device) is None:
+                raise ConnectionError(self.parser.last_connect_error or "see the Log tab")
+        self._start_device_job(f"Connecting to {device}", work)
+
+    def disconnect_device(self):
+        """Close the session."""
+        if not (self.parser and self.parser.is_connected()):
+            return
+        self._start_device_job("Disconnecting", self.parser.disconnect)
+
+    def get_config(self):
+        """Fetch the selected device's config, connecting first if needed."""
+        device = self.selected_device.get()
+        if not device:
+            messagebox.showerror("Error", "No device selected")
+            return
+        self.output_combo.config(state="disabled")
+        self.generate_output_button.config(state="disabled")
+        self._ensure_parser_exists()
+        self.log_message(f"Getting the configuration from {device}...")
+        self._start_device_job(f"Getting the configuration from {device}",
+                               lambda: self._connect_and_parse(device))
 
     def _connect_and_parse(self, device):
-        """Threaded connection handler: SSH and parsing here, widgets on the Tk thread."""
-        try:
-            config_lines = self.parser.fetch_live_config(device)
-            if not config_lines:
-                self._show_error("Error", "Could not fetch the configuration from the device. "
-                                          "See the Log tab for each attempt.")
-                return
-            success, vrf_list = self.parser.parse_configuration(
-                config_lines, preview_only=True, device_name=device)
-            if success:
-                self.on_ui(self._config_loaded, config_lines, vrf_list, from_device=True)
-            else:
-                self._show_error("Error", self._parse_failure("Could not parse the device's config"))
-        except Exception as e:
-            self._show_error("Error", f"Connection failed:\n{type(e).__name__}: {e}")
+        """In the background: fetch and parse, then fill the window on the Tk thread."""
+        config_lines = self.parser.fetch_live_config(device)
+        if not config_lines:
+            reason = self.parser.last_connect_error
+            self._show_error("Error", "Could not get the configuration from the device"
+                             + (f":\n{reason}" if reason else ". See the Log tab for each attempt."))
+            return
+        success, vrf_list = self.parser.parse_configuration(
+            config_lines, preview_only=True, device_name=device)
+        if success:
+            self.on_ui(self._config_loaded, config_lines, vrf_list, from_device=True, name=device)
+        else:
+            self._show_error("Error", self._parse_failure("Could not parse the device's config"))
 
 
     def start_parsing(self, selected_only=False):
@@ -1772,37 +1807,3 @@ class RouterConfigParserUI:
 ###############END VRF Summary tab functions
 
 #
-    def disconnect_device(self):
-        """Disconnect from current device."""
-        # Check if we have a connection
-        if not hasattr(self, 'parser') or not self.parser:
-            messagebox.showinfo("Info", "Not currently connected to any device")
-            return
-        
-        if not hasattr(self.parser, 'current_connection') or not self.parser.current_connection:
-            messagebox.showinfo("Info", "Not currently connected to any device")
-            return
-        
-        response = messagebox.askyesno(
-            "Disconnect",
-            "Are you sure you want to disconnect from the device?"
-        )
-        
-        if response:
-            try:
-                self.parser.current_connection.disconnect()
-                self.log_message("Disconnected from device")
-                messagebox.showinfo("Success", "Disconnected successfully")
-            except Exception as e:
-                self.log_message(f"Error during disconnect: {str(e)}")
-                messagebox.showerror("Error", f"Disconnect failed: {str(e)}")
-            finally:
-                self.parser.current_connection = None
-                
-                # Update main connection status label
-                self.update_connection_status()
-                
-                # Update command executor tab status
-                if hasattr(self, 'command_executor_tab'):
-                    self.command_executor_tab.current_connection = None
-                    self.command_executor_tab.update_connection_status()
